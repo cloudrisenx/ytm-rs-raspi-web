@@ -5,6 +5,10 @@ from a web page on your phone or computer on the same network.
 
 Tested on a Raspberry Pi 2B+ (armv7l) with Raspbian 13 (trixie).
 
+**Most of the code here was written by an AI coding agent**, directed and tried out by the
+person who keeps this fork. Not every part has been reviewed line by line or tried with
+real accounts and devices, so check it yourself before you rely on it.
+
 ## What you need
 
 - A Pi with ALSA (`libasound2`, included in Raspberry Pi OS) and a speaker on the audio jack.

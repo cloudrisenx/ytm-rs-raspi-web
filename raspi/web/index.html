@@ -194,7 +194,7 @@
         <section class="set-cat" data-cat="connections" data-name="Connections" hidden>
           <div class="card-set">
             <label class="switch"><span>Stream Deck<small>Let a Stream Deck plugin control playback, on port 26540 of the Pi. From another computer it needs an SSH tunnel (see raspi/README.md).</small></span><input type="checkbox" id="remote-on"></label>
-            <div>
+            <div id="fm" hidden>
               <div class="set-line"><span><b>Last.fm</b><small id="fm-state">Scrobble what you play to your Last.fm profile.</small></span><button type="button" id="fm-connect" class="pill quiet" hidden>Connect</button><button type="button" id="fm-disconnect" class="pill quiet" hidden>Disconnect</button></div>
               <p id="fm-link" hidden><a class="pill" target="_blank" rel="noopener">Allow on Last.fm</a></p>
             </div>

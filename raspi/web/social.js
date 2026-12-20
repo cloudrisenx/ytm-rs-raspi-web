@@ -181,8 +181,15 @@
     $("v-queue").querySelector("h1").after($("queue"), $("queue-empty"));
   }
 
+  // The bar's Lyrics and Queue buttons stay lit while their panel is up.
+  function lit(name) {
+    $("bar-lyrics").setAttribute("aria-pressed", String(name === "lyrics"));
+    $("bar-queue").setAttribute("aria-pressed", String(name === "queue"));
+  }
+
   function showTab(name) {
     tab = name === "lyrics" && settings.lyrics === false ? "queue" : name;
+    if (wide.matches) lit(tab);
     for (const chip of $("now-tabs").children) chip.setAttribute("aria-pressed", String(chip.dataset.tab === tab));
     $("now-tabs").querySelector('[data-tab="lyrics"]').hidden = settings.lyrics === false;
     say("");
@@ -207,7 +214,8 @@
     }
     $("now").show();
     for (const el of document.querySelectorAll("main, .side")) el.inert = true;
-    showTab(name || tab);
+    // Opened without asking for a panel: always Up next, not whatever was last.
+    showTab(name || "queue");
   }
 
   for (const id of ["open", "bar-expand"]) $(id).addEventListener("click", () => openNow());
@@ -230,6 +238,7 @@
     if ($("now").open) return;
     for (const el of document.querySelectorAll("main, .side")) el.inert = false;
     returnQueue();
+    lit("");
   });
   // Only a modal dialog closes on Escape by itself.
   addEventListener("keydown", (event) => {

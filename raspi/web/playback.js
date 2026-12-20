@@ -122,7 +122,7 @@
     const move = (event, up) => {
       event.preventDefault();
       slider.value = Math.min(1, Math.max(0, Number(slider.value) + (up ? step : -step) / 100));
-      slider.dispatchEvent(new Event("change"));
+      slider.dispatchEvent(new Event("input"));
     };
     slider.addEventListener("wheel", (event) => {
       if (event.deltaY) move(event, event.deltaY < 0);

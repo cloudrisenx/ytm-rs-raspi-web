@@ -8,6 +8,7 @@ const MORE = "M12 4a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm0 6a2 2 0 1 1 0 4 2 2 0 0 1 0-4
 let state = null;
 let shownQueue = "";
 let seeking = false;
+let volumeBusy = false;
 let signedIn = null;
 let filter = "all";
 let settings = {};
@@ -237,7 +238,7 @@ function show(next) {
     played();
   }
   for (const slider of [$("volume"), $("bar-volume")]) {
-    if (document.activeElement !== slider) slider.value = state.volume;
+    if (document.activeElement !== slider && !volumeBusy) slider.value = state.volume;
   }
   for (const button of document.querySelectorAll('[data-send="repeat"]')) {
     button.classList.toggle("on", state.repeat !== "off");
@@ -341,8 +342,10 @@ async function account() {
   try {
     const { channels, listenbrainz, lastfm, lastfm_available } = await api("account");
     outputs();
-    $("fm-state").textContent = lastfm ? "Scrobbling what you play to " + lastfm + "’s profile." : lastfm_available ? "Scrobble what you play to your Last.fm profile." : "Last.fm isn’t available in this build (no API key, see raspi/README.md).";
-    $("fm-connect").hidden = Boolean(lastfm) || !lastfm_available;
+    $("fm-state").textContent = lastfm ? "Scrobbling what you play to " + lastfm + "’s profile." : "Scrobble what you play to your Last.fm profile.";
+    // A build without an API key cannot use Last.fm: no row for it.
+    $("fm").hidden = !lastfm && !lastfm_available;
+    $("fm-connect").hidden = Boolean(lastfm);
     $("fm-disconnect").hidden = !lastfm;
     if (lastfm) $("fm-link").hidden = true;
     $("channels").replaceChildren(...channels.map((channel) => {
@@ -450,6 +453,8 @@ addEventListener("click", (event) => {
 }, true);
 function place() {
   const { style, offsetWidth, offsetHeight } = $("menu");
+  // A phone's sheet sits where the CSS puts it.
+  if (phone.matches) return void (style.left = style.top = "");
   style.left = Math.max(8, Math.min(point[0], innerWidth - offsetWidth - 8)) + "px";
   style.top = Math.max(8, Math.min(point[1], innerHeight - offsetHeight - 8)) + "px";
 }
@@ -1221,6 +1226,30 @@ $("fm-connect").addEventListener("click", async () => {
 $("fm-disconnect").addEventListener("click", async () => {
   if (await send("lastfm", { disconnect: true })) account();
 });
+// A phone's sheet follows the finger down and closes past 80px.
+let pull = null;
+$("menu").addEventListener("touchstart", (event) => {
+  const { clientX: x, clientY: y } = event.touches[0];
+  pull = phone.matches && !$("menu").scrollTop && !event.target.closest("input, textarea, select") ? { x, y, by: 0 } : null;
+}, { passive: true });
+$("menu").addEventListener("touchmove", (event) => {
+  if (!pull) return;
+  const x = event.touches[0].clientX - pull.x;
+  const y = event.touches[0].clientY - pull.y;
+  if (!pull.by && (y <= 0 || Math.abs(x) > y)) return void (pull = null); // a scroll or a swipe along a row
+  pull.by = Math.max(1, y);
+  $("menu").style.transition = "none";
+  $("menu").style.transform = "translateY(" + pull.by + "px)";
+}, { passive: true });
+for (const type of ["touchend", "touchcancel"]) {
+  $("menu").addEventListener(type, () => {
+    if (!pull?.by) return;
+    $("menu").style.transition = $("menu").style.transform = "";
+    if (type === "touchend" && pull.by > 80) $("menu").close();
+    pull = null;
+  });
+}
+
 // A tap beside a popup closes it: on a phone there is no Escape key.
 for (const dialog of document.querySelectorAll("dialog")) {
   let beside = false;
@@ -1287,12 +1316,25 @@ for (const id of ["seek", "mini-seek"]) {
     seeking = false;
   });
 }
-for (const id of ["volume", "bar-volume"]) {
-  $(id).addEventListener("change", (event) => {
-    send("volume", { volume: Number(event.target.value) });
-    event.target.blur();
-  });
+// The volume follows the slider while it slides: one request at a time, the newest value next.
+let volumeNext = null;
+async function setVolume(volume) {
+  volumeNext = volume;
+  if (volumeBusy) return;
+  volumeBusy = true;
+  while (volumeNext !== null) {
+    const next = volumeNext;
+    volumeNext = null;
+    await send("volume", { volume: next });
+  }
+  volumeBusy = false;
 }
+for (const id of ["volume", "bar-volume"]) {
+  $(id).addEventListener("input", (event) => setVolume(Number(event.target.value)));
+  $(id).addEventListener("change", (event) => event.target.blur());
+}
+// iOS Safari shows :active (the buttons' press light) only with a touch listener.
+document.addEventListener("touchstart", () => {}, { passive: true });
 
 $("now-queue").addEventListener("click", () => {
   $("now").close();

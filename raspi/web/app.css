@@ -40,8 +40,8 @@ input[type="range"] { width: 100%; accent-color: var(--ink); }
 .navitem { display: flex; align-items: center; gap: 16px; width: 100%; min-height: 48px; padding: 0 12px; border-radius: 10px; }
 .navitem:hover, .navitem[aria-current] { background: var(--raised); }
 
-main { margin-left: var(--side-w); padding: 0 28px calc(var(--mini-h) + var(--tabs-h) + var(--safe) + 24px); min-height: 100dvh; background: radial-gradient(55% 60% at 55% 0, var(--glow), transparent 70%) fixed; }
-.topbar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 4px; margin-inline: -28px; padding: 6px 28px; min-height: 56px; background: radial-gradient(55% 60% at 55% 0, var(--glow), transparent 70%) fixed, var(--bg); }
+main { margin-left: var(--side-w); padding: 0 28px calc(var(--mini-h) + var(--tabs-h) + var(--safe) + 24px); min-height: 100dvh; background: linear-gradient(var(--glow), transparent 42vh) fixed; }
+.topbar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 4px; margin-inline: -28px; padding: 6px 28px; min-height: 56px; background: linear-gradient(var(--glow), transparent 42vh) fixed, var(--bg); }
 #search { flex: 1; max-width: 560px; margin-left: 16px; display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 16px; border-radius: 21px; background: var(--glass); color: var(--muted); }
 #search:focus-within { outline: 2px solid var(--ink); }
 #search svg { width: 20px; height: 20px; }
@@ -202,7 +202,7 @@ select { min-height: 40px; max-width: 100%; padding: 0 12px; border: 0; border-r
 .choice { display: block; width: 100%; min-height: 48px; text-align: left; }
 #menu-items .choice { display: flex; align-items: center; gap: 20px; }
 #menu-items .choice[aria-pressed="true"] { color: var(--red); font-weight: 600; }
-.sheet form { float: right; position: sticky; top: 0; margin: -6px -8px 0 8px; }
+.sheet > form { float: right; position: sticky; top: 0; margin: -6px -8px 0 8px; }
 #now:focus, #menu-title:focus { outline: none; }
 #lyrics.synced p.now span { color: transparent; background: linear-gradient(90deg, var(--ink) var(--sung, 0%), var(--muted) calc(var(--sung, 0%) + .4em)); -webkit-background-clip: text; background-clip: text; }
 #lyrics.synced p:not(.now) { filter: blur(1.2px); opacity: .7; }
@@ -710,7 +710,15 @@ svg.lucide { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: 
 .card-set .pill.quiet, .card-set select { background-color: #3a3a3a; }
 
 /* Desktop: the page's scrollbar stays between the top bar and the player bar, as in the app. */
-@media (min-width: 721px) { html::-webkit-scrollbar-track { margin: 60px 0 var(--mini-h); } }
+/* The scrollbar stops short of the header and the player bar: two end buttons hold those places.
+   Its lane is painted as the page behind it, so only the thumb shows; the bottom end takes the
+   player bar's color. Chrome takes the page scrollbar's style from body, not html. */
+@media (min-width: 721px) {
+  :is(html, body)::-webkit-scrollbar { background: linear-gradient(var(--glow), transparent 42vh), var(--bg); }
+  :is(html, body)::-webkit-scrollbar-button:vertical:start:decrement, :is(html, body)::-webkit-scrollbar-button:vertical:end:increment { display: block; height: 60px; background: none; }
+  :is(html, body)::-webkit-scrollbar-button:vertical:end:increment { height: var(--mini-h); background: var(--bar); }
+  :is(html, body):has(#mini[hidden])::-webkit-scrollbar-button:vertical:end:increment { height: 0; }
+}
 
 /* Desktop Library: the actions sit on the title's row, the filters get a row of their own. */
 @media (min-width: 721px) {
@@ -769,3 +777,88 @@ body:has(#osk:not([hidden])) { padding-bottom: 320px; }
 /* The Pi draws its own screen without much of a graphics chip: no blur there. */
 .kiosk #lyrics.synced p:not(.now) { filter: none; }
 .kiosk * { backdrop-filter: none !important; }
+
+/* A light under the finger on the player's buttons: on at once, fading after. Lit toggles glow. */
+.mini button, #now .controls button { -webkit-tap-highlight-color: transparent; }
+@media (prefers-reduced-motion: no-preference) {
+  .mini .round, #now .controls .round { transition: box-shadow .45s ease-out, background-color .45s ease-out, scale .15s ease-out, opacity .15s ease-out; }
+}
+.mini .round:active, #now .controls .round:active { box-shadow: 0 0 0 4px #ffffff24, 0 0 18px 6px #ffffff4d; transition-duration: 0s; }
+.mini .round:not(.play-toggle):active, #now .controls .round:not(.play-toggle):active { background-color: #ffffff3d; }
+.mini [aria-pressed="true"] svg, .mini .repeat.on svg { filter: drop-shadow(0 0 5px currentColor); }
+
+/* Up next and the other panels have no tools under them: they reach down to the bar. */
+@media (min-width: 900px) { #now > #now-upnext, #now > #now-pane { grid-row-end: 8; } }
+
+/* The side menu slides between full and icon rail, as ytm-rs's (0.28 s): the icons keep their
+   column, the labels shrink and clip, the lists fade. */
+@property --side-w { syntax: "<length>"; inherits: true; initial-value: 236px; }
+@media (min-width: 721px) {
+  .side { overflow-x: hidden; }
+  .side > .navitem { white-space: nowrap; overflow: hidden; }
+  body.collapsed .side > .navitem { justify-content: flex-start; padding: 0 18px; }
+  body.collapsed .brand { justify-content: flex-start; }
+  body.collapsed .brand .burger { margin-left: 8px; }
+}
+@media (min-width: 721px) and (prefers-reduced-motion: no-preference) {
+  body { transition: --side-w .28s cubic-bezier(.4, 0, .2, 1); }
+  .side > .navitem { transition: padding .28s cubic-bezier(.4, 0, .2, 1), font-size .28s cubic-bezier(.4, 0, .2, 1), background-color .2s, color .2s, scale .15s; }
+  .brand .burger { transition: margin .28s, background-color .2s, scale .15s; }
+  .burger svg { transition: rotate .28s cubic-bezier(.4, 0, .2, 1); }
+  body.collapsed .burger svg { rotate: 180deg; }
+  .side .logo, #side-lists { transition: opacity .2s, display .28s allow-discrete; }
+  body.collapsed .side .logo, body.collapsed #side-lists { opacity: 0; }
+  @starting-style { body:not(.collapsed) .side .logo, body:not(.collapsed) #side-lists { opacity: 0; } }
+}
+.mini-extra [aria-pressed="true"] { color: var(--ink); background: #ffffff24; }
+
+/* ===== Phone polish: 44px targets, rows that swipe to the edge, the sheet's handle and motion ===== */
+@media (max-width: 720px) {
+  .chip, select, summary { min-height: 44px; }
+  .chip { min-width: 44px; }
+  .card-more { width: 44px; height: 44px; }
+  .songs-grid .card { padding-right: 44px; }
+  .songs-grid .card-more { top: 6px; }
+  .songs .act.rate { width: 44px; }
+  #search input, .set-search input { align-self: stretch; }
+  input[type="range"]:not(#mini-seek) { min-height: 44px; }
+  #now > #seek, #now .volume input { margin-block: -14px; }
+  .big button.by { padding-block: 11px; margin-block: -11px; }
+  #lb-form { margin-top: 8px; }
+  #lb-form a { padding-block: 11px; }
+
+  /* Filter rows run to the screen's edge, so a cut chip reads as "swipe". */
+  #home > .chips, #explore > .chips, #v-search .chips, #playlists-box > .chips, #page-actions:not(:empty) { margin-inline: -12px; padding-inline: 12px; scrollbar-width: none; }
+  #playlists-box > .chips { padding-bottom: 8px; }
+  .panel .choice:first-child { border-top: 0; }
+  #page-title { padding-bottom: 0; margin-bottom: 12px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+
+  /* Settings: head buttons a finger can hit, the ten bands in two rows so their names don't collide. */
+  .set-head .round { width: 44px; height: 44px; }
+  .set-search { height: 44px; margin-inline: 12px; }
+  .bands { grid-template-columns: repeat(5, minmax(0, 1fr)); row-gap: 16px; }
+  .bands input { width: 44px; height: 140px; }
+
+  #now > #lyrics { padding-bottom: 32px; mask-image: linear-gradient(#000 calc(100% - 40px), #0000); }
+
+  /* The bottom sheet: a handle, the title level with the close button. */
+  .sheet { width: 100%; max-height: 85%; padding-top: 8px; overscroll-behavior: contain; }
+  .sheet::before { content: ""; display: block; width: 36px; height: 4px; margin: 0 auto 16px; border-radius: 2px; background: #ffffff59; }
+  .sheet > form { margin: -10px -12px 0 8px; z-index: 1; }
+  .sheet h2 { line-height: 28px; }
+  .sheet .cards { margin-right: -20px; padding-right: 20px; }
+  html:has(:is(#menu, #ask):modal) { overflow: hidden; }
+  /* Library's floating New button keeps its place under a message. */
+  body:has(#v-library:not([hidden]) #playlists-box:not([hidden])) #message { bottom: calc(var(--mini-h) + var(--tabs-h) + var(--safe) + 80px); }
+}
+
+@media (prefers-reduced-motion: no-preference) and (max-width: 720px) {
+  /* A shorter cascade than the desktop's: a phone shows fewer items at once. */
+  h1, .shelf-head, .cards > li:not(.skeleton), .songs > li:not(.skeleton), .moods > li, .tiles > .chip, #page-actions > .chip { animation-duration: .36s; animation-delay: calc(var(--i, 0) * 25ms); }
+  #v-together:not([hidden]), #v-page:not([hidden]), #v-search:not([hidden]), #v-queue:not([hidden]) { animation: fade .2s ease-out; }
+
+  /* Sheets ease in and leave faster than they came. */
+  #now, #menu { transition-duration: .32s; transition-timing-function: cubic-bezier(.32, .72, 0, 1); }
+  #now:not([open]), #menu:not([open]) { transition-duration: .22s; }
+  #ask:not([open]) { transition-duration: .15s; }
+}
