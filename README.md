@@ -107,7 +107,7 @@ The screenshots use made-up songs and covers.
 
 You need a Raspberry Pi with a speaker on the audio jack (tested on a Pi 2B+ with Raspbian 13), and a computer with Docker. Nothing is built on the Pi. The ready-made program is for 32-bit Raspberry Pi OS based on Debian 13 (trixie).
 
-1. Download `aeri-headless` from the [latest release](https://github.com/cloudrisenx/ytm-rs-raspi-web/releases/latest) into a `target` folder, or [build it](#building-from-source) on your computer.
+1. Download `aeri-headless-armv7.tar.xz` from the [latest release](https://github.com/cloudrisenx/ytm-rs-raspi-web/releases/latest) and unpack it with `tar -xf aeri-headless-armv7.tar.xz -C target` (make the `target` folder first), or [build it](#building-from-source) on your computer.
 2. Copy it to the Pi:
 
    ```sh
