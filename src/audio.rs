@@ -1188,6 +1188,28 @@ fn slider_gain(status: &AudioStatus, v: f32) -> f32 {
     if status.log_volume.load(Ordering::Relaxed) { v.powi(3) } else { v }
 }
 
+/// An output with 145 ms of buffer (two periods), for a small board that underruns on less;
+/// more would make pause and volume feel late. The device's default format, else any
+/// it takes at that rate. `None` leaves it to the usual opening.
+#[cfg(not(feature = "gui"))]
+fn open_deep_sink<E: FnMut(rodio::cpal::Error) + Send + Clone + 'static>(device: &rodio::cpal::Device, on_error: E) -> Option<MixerDeviceSink> {
+    use rodio::cpal::traits::DeviceTrait;
+    let default = device.default_output_config().ok()?;
+    let rate = default.sample_rate();
+    let others = device.supported_output_configs().ok()?.filter_map(move |range| range.try_with_sample_rate(rate));
+    std::iter::once(default).chain(others).find_map(|config| {
+        let channels = std::num::NonZero::new(output_channels(config.channels()))?;
+        DeviceSinkBuilder::from_device(device.clone())
+            .ok()?
+            .with_supported_config(&config)
+            .with_channels(channels)
+            .with_buffer_size(rodio::cpal::BufferSize::Fixed(rate * 145 / 2000))
+            .with_error_callback(on_error.clone())
+            .open_stream()
+            .ok()
+    })
+}
+
 /// The level volume normalization brings songs to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Normalize {
@@ -1529,7 +1551,13 @@ impl Output {
         let default_channels = device.default_output_config().map(|c| c.channels()).unwrap_or(2);
         let wanted = output_channels(default_channels);
         let capped = wanted != default_channels;
-        let stereo_sink = if capped {
+        #[cfg(not(feature = "gui"))]
+        let deep_sink = open_deep_sink(&device, on_error.clone());
+        #[cfg(feature = "gui")]
+        let deep_sink: Option<MixerDeviceSink> = None;
+        let stereo_sink = if deep_sink.is_some() {
+            deep_sink
+        } else if capped {
             std::num::NonZero::new(wanted)
                 .and_then(|n| DeviceSinkBuilder::from_device(device.clone()).ok().map(|b| b.with_channels(n)))
                 .and_then(|b| b.with_error_callback(on_error.clone()).open_sink_or_fallback().ok())
@@ -1565,7 +1593,8 @@ impl Output {
         // limiter's lookahead.
         let rate = sink.config().sample_rate().get().max(1);
         let buffer_ms = match sink.config().buffer_size() {
-            rodio::cpal::BufferSize::Fixed(n) => *n as u64 * 1000 / rate as u64,
+            // Without a screen this is ALSA, whose ring cpal makes two periods of `n`.
+            rodio::cpal::BufferSize::Fixed(n) => *n as u64 * if cfg!(feature = "gui") { 1 } else { 2 } * 1000 / rate as u64,
             rodio::cpal::BufferSize::Default => 0,
         };
         status.latency_ms.store((buffer_ms + 10) as u32 + limiter::LOOKAHEAD_MS, Ordering::Relaxed);

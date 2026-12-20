@@ -1,0 +1,116 @@
+//! The app's core without a screen: it plays through this machine's sound card and serves
+//! its own web page (web/) to control it, on AERI_HOST:AERI_PORT (0.0.0.0:8766), behind
+//! the password in AERI_PASSWORD. Built with `--no-default-features --features headless`.
+// Much of the core only serves the interface.
+#![allow(dead_code, unused_imports)]
+
+// First: its tr! is used everywhere after.
+#[macro_use]
+mod i18n;
+mod appicon;
+mod autostart;
+mod fullscreen;
+mod hls;
+mod proxy;
+mod quality;
+mod renderer;
+mod rtss;
+mod airplay;
+mod chromecast;
+mod art;
+mod audio;
+mod awake;
+mod backdrop;
+mod backend;
+mod bidi;
+mod audio_cache;
+mod cache;
+mod canvas;
+mod deeplink;
+mod destination;
+mod discord;
+mod elsewhere;
+mod downloads;
+mod images;
+mod jam;
+mod innertube;
+mod jsc;
+mod heatmap;
+mod history;
+mod hook;
+mod lastfm;
+mod scrobble_store;
+#[cfg(test)]
+mod scrobble_tests;
+mod link;
+mod listenbrainz;
+mod locale;
+mod lyrics;
+mod lyrics_cache;
+mod m4a;
+mod mp3;
+mod model;
+mod node;
+mod notify;
+mod occluded;
+mod open;
+mod opus;
+mod playlist_export;
+mod preset;
+mod recognize;
+mod remote;
+mod shader;
+mod sing;
+mod sources;
+mod sponsorblock;
+mod stream;
+mod theme;
+mod themes_site;
+mod transfer;
+mod translate;
+mod trim;
+mod update;
+mod video;
+mod webmusic;
+mod ytdlp;
+mod ytm;
+mod vault;
+mod ytmapi;
+// The Raspberry Pi player: everything of its own lives in raspi/.
+#[path = "../raspi/src/player.rs"]
+mod player;
+
+// What the core asks of the parts left out.
+mod login {
+    pub fn forget(profile_dir: &std::path::Path) {
+        let _ = std::fs::remove_dir_all(profile_dir);
+    }
+}
+mod turnstile {
+    pub fn obtain(_profile_dir: std::path::PathBuf) -> anyhow::Result<String> {
+        anyhow::bail!("this check needs a browser window")
+    }
+}
+
+pub fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+pub fn unix_secs() -> u64 {
+    unix_ms() / 1000
+}
+
+pub fn wayland_session() -> bool {
+    false
+}
+
+pub fn data_dir() -> std::path::PathBuf {
+    if let Some(d) = std::env::var_os("YTM_DATA_DIR") {
+        return d.into();
+    }
+    directories::ProjectDirs::from("", "", "ytm-rs").expect("no home directory").data_dir().to_path_buf()
+}
+
+fn main() -> anyhow::Result<()> {
+    player::main()
+}

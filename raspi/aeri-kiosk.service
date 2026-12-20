@@ -1,0 +1,24 @@
+[Unit]
+Description=Music dashboard full screen on the HDMI screen
+After=aeri.service systemd-user-sessions.service getty@tty1.service
+Wants=aeri.service
+Conflicts=getty@tty1.service
+
+[Service]
+# Change pi if your user has another name.
+User=pi
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+StandardInput=tty-fail
+UtmpIdentifier=tty1
+UtmpMode=user
+# The screen must never take time from the music.
+Nice=10
+ExecStart=/usr/bin/cage -s -- /usr/bin/chromium --kiosk --force-prefers-reduced-motion --ozone-platform=wayland --no-first-run --noerrdialogs --disable-session-crashed-bubble http://localhost:8766
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,427 @@
+// Social features. Loaded after app.js, whose functions and globals it shares.
+"use strict";
+
+(() => {
+  let hideDislike = false;
+  let scale = 1;
+  let noticed = null;
+  // Wide windows: Now playing sits above the player bar, with its panels in tabs.
+  const wide = matchMedia("(min-width: 900px)");
+  let tab = "queue";
+  let shownSong = null;
+
+  function button(label, run, className = "chip") {
+    const el = node("button", className, label);
+    el.type = "button";
+    el.addEventListener("click", run);
+    return el;
+  }
+
+  // The sheet's content for one song's panel; `draw` fills it once the answer is in.
+  async function panel(title, path, draw) {
+    const box = node("div", "");
+    if (!wide.matches) menu(title, [box]);
+    else if (tab === path) $("now-pane").replaceChildren(box);
+    else return;
+    say("Loading…");
+    try {
+      const data = await api(path);
+      if (!box.isConnected) return;
+      say("");
+      draw(box, data);
+    } catch (error) {
+      if (box.isConnected) say(error.message, 8000);
+    }
+  }
+
+  // A text box and its button; `done` runs once YouTube has taken it.
+  function composer(label, path, params, done) {
+    const form = node("form", "panel");
+    const words = node("textarea", "");
+    words.rows = 2;
+    words.required = true;
+    words.setAttribute("aria-label", label);
+    words.placeholder = label;
+    const post = node("button", "chip", "Post");
+    form.append(words, post);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      post.disabled = true;
+      try {
+        say("Posting…");
+        await api(path, { params, text: words.value });
+        words.value = "";
+        say("Posted");
+        done?.();
+      } catch (error) {
+        say(error.message, 8000);
+      }
+      post.disabled = false;
+    });
+    return form;
+  }
+
+  function likeButton(c) {
+    let liked = c.liked;
+    const label = () => (liked ? "Liked " + (c.likes_liked || "") : "Like " + (c.likes || ""));
+    const el = button(label(), async () => {
+      const action = liked ? c.unlike : c.like;
+      if (!action) return say("Sign in to like comments.");
+      try {
+        await api("comments/like", { action });
+        liked = !liked;
+        el.textContent = label();
+        el.setAttribute("aria-pressed", String(liked));
+      } catch (error) {
+        say(error.message, 8000);
+      }
+    });
+    el.setAttribute("aria-pressed", String(liked));
+    return el;
+  }
+
+  // A page of comments, added where `spot` is, which it replaces.
+  async function more(spot, token) {
+    spot.disabled = true;
+    say("Loading…");
+    try {
+      const data = await api("comments?token=" + encodeURIComponent(token));
+      say("");
+      spot.replaceWith(...data.items.map(comment));
+    } catch (error) {
+      spot.disabled = false;
+      say(error.message, 8000);
+    }
+  }
+
+  function comment(c) {
+    let el;
+    if (c.more) {
+      el = button(c.label, () => more(el, c.more));
+    } else {
+      el = node("div", "");
+      const who = [c.author, c.published, c.creator && "Creator", c.hearted && "♥"].filter(Boolean).join(" • ");
+      const words = node("p", "", c.text);
+      words.style.whiteSpace = "pre-wrap";
+      words.style.overflowWrap = "anywhere";
+      const actions = node("div", "chips");
+      actions.append(likeButton(c));
+      if (c.replies_token && c.replies && c.replies !== "0") {
+        const open = button(c.replies + " replies", () => more(open, c.replies_token));
+        actions.append(open);
+      }
+      if (c.reply_params) {
+        const reply = button("Reply", () => {
+          reply.disabled = true;
+          actions.after(composer("Reply to " + c.author, "comments/reply", c.reply_params));
+        });
+        actions.append(reply);
+      }
+      el.append(node("p", "by", who), words, actions);
+    }
+    el.style.marginLeft = Math.min(c.depth, 2) * 24 + "px";
+    el.style.marginTop = "12px";
+    return el;
+  }
+
+  function comments() {
+    panel("Comments", "comments", function draw(box, data) {
+      if (data.off) return box.replaceChildren(node("p", "hint", "Comments are turned off for this song."));
+      const list = node("div", "");
+      list.append(...data.items.map(comment));
+      if (!data.items.length) list.append(node("p", "hint", "No comments yet."));
+      const head = node("div", "chips");
+      ["Top", "Newest"].forEach((label, i) => {
+        const token = data.sort?.[i];
+        if (!token) return;
+        head.append(button(label, async () => {
+          say("Loading…");
+          try {
+            const next = await api("comments?token=" + encodeURIComponent(token));
+            say("");
+            // A sort's page may not repeat the box's key and the tokens.
+            draw(box, { ...data, ...next });
+          } catch (error) {
+            say(error.message, 8000);
+          }
+        }));
+      });
+      box.replaceChildren(
+        ...(data.count ? [node("p", "label", data.count)] : []),
+        head,
+        ...(data.create && signedIn ? [composer("Add a comment", "comments/post", data.create, comments)] : []),
+        list,
+      );
+    });
+  }
+
+  function related() {
+    panel("Related", "related", (box, { sections }) => {
+      box.replaceChildren(...(sections.length ? sections.map(shelf) : [node("p", "hint", "Nothing related.")]));
+      // The page a card opens is under this sheet.
+      box.addEventListener("click", (event) => {
+        if (event.target.closest(".card")) $("menu").close();
+      });
+    });
+  }
+
+  function info() {
+    const song = state?.track;
+    if (!song) return;
+    panel("Song info", "credits", (box, { credits }) => {
+      const rows = [["Title", song.title], ["Artists", song.artists], ["Album", song.album], ["Length", song.duration && clock(song.duration)]];
+      rows.push(...credits.map((c) => [c.role, c.names.join(", ")]));
+      box.replaceChildren(...rows.filter(([, value]) => value).flatMap(([role, value]) => [node("p", "label", role), node("p", "", value)]));
+      if (!credits.length) box.append(node("p", "hint", "YouTube Music has no credits for this one."));
+    });
+  }
+
+  // The Queue page's list, borrowed by the Up next tab.
+  function returnQueue() {
+    $("v-queue").querySelector("h1").after($("queue"), $("queue-empty"));
+  }
+
+  function showTab(name) {
+    tab = name === "lyrics" && settings.lyrics === false ? "queue" : name;
+    for (const chip of $("now-tabs").children) chip.setAttribute("aria-pressed", String(chip.dataset.tab === tab));
+    $("now-tabs").querySelector('[data-tab="lyrics"]').hidden = settings.lyrics === false;
+    say("");
+    showLyrics(tab === "lyrics");
+    $("now-upnext").hidden = tab !== "queue";
+    $("now-pane").hidden = tab === "queue" || tab === "lyrics";
+    $("now-pane").replaceChildren();
+    $("now-pane").scrollTop = 0;
+    if (tab === "queue") {
+      $("now-upnext").append($("queue"), $("queue-empty"));
+      $("queue").querySelector(".current")?.scrollIntoView({ block: "nearest" });
+    } else returnQueue();
+    ({ comments, related, credits: info })[tab]?.();
+  }
+
+  // `name` is the tab a bar button asks for; pressing it again closes. Phones keep the modal.
+  function openNow(name) {
+    if (!wide.matches) return $("now").showModal();
+    if ($("now").open) {
+      if (!name || name === tab) return $("now").close();
+      return showTab(name);
+    }
+    $("now").show();
+    for (const el of document.querySelectorAll("main, .side")) el.inert = true;
+    showTab(name || tab);
+  }
+
+  for (const id of ["open", "bar-expand"]) $(id).addEventListener("click", () => openNow());
+  // The bar opens Now playing wherever it is tapped, not only on the song's name.
+  $("mini").addEventListener("click", (event) => {
+    if (!event.target.closest("button, input, label")) openNow();
+  });
+  $("bar-lyrics").addEventListener("click", () => {
+    openNow(wide.matches ? "lyrics" : undefined);
+    if (!wide.matches && settings.lyrics !== false) showLyrics(true);
+  });
+  $("bar-queue").addEventListener("click", () => {
+    if (wide.matches) return openNow("queue");
+    if (!$("v-queue").hidden) return history.back();
+    select("queue");
+    remember();
+  });
+  for (const chip of $("now-tabs").children) chip.addEventListener("click", () => showTab(chip.dataset.tab));
+  $("now").addEventListener("close", () => {
+    if ($("now").open) return;
+    for (const el of document.querySelectorAll("main, .side")) el.inert = false;
+    returnQueue();
+  });
+  // Only a modal dialog closes on Escape by itself.
+  addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && wide.matches && $("now").open && !$("menu").open && !$("ask").open) $("now").close();
+  });
+  wide.addEventListener("change", () => $("now").close());
+
+  // Phones: they join the row under the song. Desktop has them as tabs.
+  for (const [label, run] of [["Comments", comments], ["Related", related], ["Song info", info]]) {
+    const chip = button(label, run);
+    chip.classList.add("now-extra");
+    $("more").before(chip);
+  }
+
+  // Settings.
+  async function save(change) {
+    try {
+      say("");
+      draw(await api("extras", change));
+    } catch (error) {
+      say(error.message, 8000);
+      load();
+    }
+  }
+
+  async function load() {
+    try {
+      draw(await api("extras"));
+    } catch (error) {
+      say(error.message, 8000);
+    }
+  }
+
+  function toggle(title, hint, on, run) {
+    const label = node("label", "switch");
+    const words = node("span", "", title);
+    words.append(node("small", "", hint));
+    const input = node("input", "");
+    input.type = "checkbox";
+    input.checked = on;
+    input.addEventListener("change", () => run(input.checked));
+    label.append(words, input);
+    return label;
+  }
+
+  function pick(title, options, value, run) {
+    const label = node("label", "field", title);
+    const select = node("select", "");
+    select.append(...options.map(([v, name]) => new Option(name, v, false, String(v) === String(value))));
+    select.addEventListener("change", () => run(select.value));
+    label.append(select);
+    return label;
+  }
+
+  function draw(data) {
+    const { lyrics: words, proxy, sync } = data;
+    hideDislike = data.hide_dislike;
+    scale = words.scale;
+    apply();
+
+    const sources = node("details", "");
+    sources.open = Boolean($("x-lyrics").querySelector("details")?.open);
+    sources.append(node("summary", "", "Lyrics sources"));
+    const order = words.order.map(({ key, on }) => ({ key, on }));
+    words.order.forEach((source, i) => {
+      const line = toggle(source.name, source.key, source.on, (on) => {
+        order[i].on = on;
+        save({ lyrics: { order } });
+      });
+      const up = button("Up", (event) => {
+        event.preventDefault();
+        [order[i - 1], order[i]] = [order[i], order[i - 1]];
+        save({ lyrics: { order } });
+      });
+      up.setAttribute("aria-label", "Move " + source.name + " up");
+      up.disabled = i === 0;
+      const row = node("div", "switch");
+      line.style.flex = "1";
+      row.append(line, up);
+      sources.append(row);
+    });
+
+    const address = node("input", "");
+    address.type = "text";
+    address.autocomplete = "off";
+    address.placeholder = proxy.address || "socks5://user:password@host:port";
+    const addressField = node("label", "field", "Proxy address (for Custom)");
+    addressField.append(address);
+    const mode = pick("Proxy", [["system", "Use the system’s"], ["off", "Off"], ["custom", "Custom"]], proxy.mode, () => {});
+    const proxyMode = mode.querySelector("select");
+
+    const file = node("input", "");
+    file.type = "file";
+    file.accept = "application/json,.json";
+    file.addEventListener("change", async () => {
+      try {
+        const settings = JSON.parse(await file.files[0].text());
+        draw(await api("import", settings));
+        loadSettings();
+        say("Settings imported");
+      } catch (error) {
+        say(error.message, 8000);
+      }
+    });
+    const importField = node("label", "field", "Import settings");
+    importField.append(file);
+    const exportLink = node("a", "pill quiet", "Export settings");
+    exportLink.href = "/api/export";
+    exportLink.download = "aeri-settings.json";
+
+    const links = sync.links.map((link) => {
+      const panel = node("div", "panel");
+      const status = sync.checking === link.key ? "Checking…" : link.error || (link.problem ? "Needs your attention in the Spotify transfer." : link.songs + " songs");
+      const actions = node("div", "chips");
+      const act = (label, change) => button(label, () => save({ sync: { key: link.key, ...change } }));
+      actions.append(act("Check now", { do: "check" }));
+      if (link.to_review) {
+        actions.append(button("Review " + link.to_review, async () => {
+          await save({ sync: { key: link.key, do: "review" } });
+          select("transfer");
+          remember();
+        }));
+      }
+      actions.append(act("Stop syncing", { do: "unlink" }));
+      panel.append(node("p", "name", link.name), node("p", "hint", status),
+        toggle("Remove songs too", "When they leave the Spotify playlist", link.remove, (on) => save({ sync: { key: link.key, do: "remove", on } })), actions);
+      return panel;
+    });
+
+    const percent = (v) => [v, Math.round(v * 100) + "%"];
+    const seconds = [-3, -2, -1.5, -1, -0.5, -0.2, 0, 0.2, 0.5, 1, 1.5, 2, 3];
+    if (!seconds.includes(words.offset)) seconds.push(words.offset);
+    const used = (data.cache_used / 1048576).toFixed(0) + " MB used";
+    const proxySave = node("div", "");
+    proxySave.append(
+      button("Save proxy", () => save({ proxy: { mode: proxyMode.value, url: address.value } }), "pill"),
+      node("p", "hint", proxy.restart ? "Restart the player to use the new proxy." : ""),
+    );
+    const fill = (id, ...rows) => $(id).replaceChildren(...rows);
+    fill("x-ratings",
+      toggle("Dislike skips to the next song", "After YouTube Music confirms the dislike", data.skip_disliked, (on) => save({ skip_disliked: on })),
+      toggle("Hide the Dislike button", "In the player and Now playing", data.hide_dislike, (on) => save({ hide_dislike: on })),
+    );
+    fill("x-lyrics",
+      pick("Text size", [0.6, 0.8, 1, 1.2, 1.4, 1.6, 1.8].map(percent), words.scale, (v) => save({ lyrics: { scale: Number(v) } })),
+      pick("Timing for all songs", seconds.sort((a, b) => a - b).map((s) => [s, (s > 0 ? "Later by " + s : s < 0 ? "Earlier by " + -s : "0") + " s"]), words.offset, (v) => save({ lyrics: { offset: Number(v) } })),
+      sources,
+    );
+    fill("x-sync",
+      toggle("Keep new transfers in sync", "New songs on Spotify are added here too", data.sync_new, (on) => save({ sync_new: on })),
+      pick("Check synced playlists", [[0, "Never on their own"], [1, "When the player starts"], [2, "Every 6 hours"]], sync.auto, (v) => save({ sync: { auto: Number(v) } })),
+      ...links,
+    );
+    fill("x-network", mode, addressField, proxySave);
+    fill("x-file", node("p", "hint", "Sign-ins, the proxy and the password are never in it."), exportLink, importField);
+    fill("x-cache",
+      toggle("Keep played songs on disk", used + ". Writes to the SD card.", data.audio_cache, (on) => save({ audio_cache: on })),
+      pick("Size limit", data.cache_sizes.map((gb) => [gb, gb + " GB"]), data.audio_cache_gb, (gb) => save({ audio_cache_gb: Number(gb) })),
+      button("Clear audio cache", () => save({ clear_cache: true }), "pill quiet"),
+    );
+    fill("x-history", toggle("Add to YouTube Music history", "Songs played here appear in your account’s history", data.report_plays, (on) => save({ report_plays: on })));
+  }
+
+  function apply() {
+    for (const el of document.querySelectorAll("#dislike, [data-rate='dislike'], [data-vote='dislike']")) el.hidden = hideDislike;
+    $("lyrics").style.fontSize = "calc(var(--lyric, 20px) * " + scale + ")";
+  }
+
+  const appSelect = select;
+  select = (name) => {
+    appSelect(name);
+    if (name === "settings") load();
+  };
+
+  const appShow = show;
+  show = (next) => {
+    appShow(next);
+    const song = state?.track?.id;
+    if (song !== shownSong) {
+      shownSong = song;
+      if (song && wide.matches && $("now").open && ["comments", "related", "credits"].includes(tab)) showTab(tab);
+    }
+    const social = next.social;
+    if (!social) return;
+    if (social.hide_dislike !== hideDislike || social.lyrics_scale !== scale) {
+      hideDislike = social.hide_dislike;
+      scale = social.lyrics_scale;
+      apply();
+    }
+    const [n, text] = social.notice;
+    // Not one from before the page was opened.
+    if (noticed !== null && n !== noticed) say(text, 8000);
+    noticed = n;
+  };
+})();

@@ -6,6 +6,23 @@ license = "GPL-3.0-only"
 repository = "https://github.com/grapedjuice/ytm-rs"
 description = "Native YouTube Music client"
 
+# `gui` is the desktop app. `headless` (with --no-default-features) is the same core
+# without a screen: nothing of it links GTK or WebKit (src/headless.rs).
+[features]
+default = ["gui"]
+gui = ["dep:wry", "dep:tao", "dep:rfd", "dep:tray-icon", "dep:ksni", "dep:global-hotkey", "dep:souvlaki"]
+headless = ["dep:tiny_http"]
+
+[[bin]]
+name = "ytm-rs"
+path = "src/main.rs"
+required-features = ["gui"]
+
+[[bin]]
+name = "aeri-headless"
+path = "src/headless.rs"
+required-features = ["headless"]
+
 [dependencies]
 anyhow = "1.0.104"
 base64 = "0.22.1"
@@ -38,11 +55,13 @@ hmac = "0.12.1"
 serde_json = "1.0.151"
 # Listening history: SQLite, built in (no system library).
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
-souvlaki = "0.8.3"
-tao = "0.37.1"
+souvlaki = { version = "0.8.3", optional = true }
+tao = { version = "0.37.1", optional = true }
 tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
-wry = "0.57.0"
-rfd = "0.17.2"
+wry = { version = "0.57.0", optional = true }
+rfd = { version = "0.17.2", optional = true }
+# The headless build's control port (headless.rs).
+tiny_http = { version = "0.12", optional = true }
 url = "2.5.8"
 # The opt-in renderer: Vulkan, Metal on macOS (renderer.rs).
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "metal"] }
@@ -62,7 +81,7 @@ unicode-bidi = "0.3"
 # Cutting the tray menu's song line between letters a reader sees as one (tray.rs).
 unicode-segmentation = "1.13.3"
 # System-wide media shortcuts (hotkeys.rs).
-global-hotkey = "0.9"
+global-hotkey = { version = "0.9", optional = true }
 # The interface in the listener's language, from locales/, built in (i18n.rs).
 fluent-templates = "0.15.1"
 # The system's languages, for the default one.
@@ -109,7 +128,7 @@ windows = { version = "0.62.2", features = ["Data_Xml_Dom", "Foundation", "UI_No
 keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust"] }
 # The tray icon (tray.rs), over D-Bus. On async-io, as the other users of zbus 5 here are:
 # its default, tokio, would switch them too, and they would panic outside a tokio runtime.
-ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
+ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"], optional = true }
 # Keeping the computer awake while playing (awake.rs); souvlaki's MPRIS uses it already.
 dbus = "0.9"
 x11rb = { version = "0.13.2", default-features = false, features = ["screensaver"] }
@@ -130,7 +149,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 # The tray icon on Windows and macOS.
-tray-icon = "0.26.1"
+tray-icon = { version = "0.26.1", optional = true }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 # Recognize song: recording what plays (capture.rs). The version rodio plays through, so
@@ -183,7 +202,10 @@ winresource = "0.1.31"
 # full window's size doesn't constrain where the mini player can go.
 # It also hears the X11 settings that come after it connects, and takes the cursor size
 # from them (#326): see the ytm-rs notes in vendor/winit/src/platform_impl/linux/x11/xdisplay.rs.
+# alsa reading libasound's times right on 32-bit Debian trixie (Raspberry Pi): see the
+# ytm-rs note in vendor/alsa/src/pcm.rs.
 [patch.crates-io]
+alsa = { path = "vendor/alsa" }
 epaint = { path = "vendor/epaint" }
 souvlaki = { path = "vendor/souvlaki" }
 winit = { path = "vendor/winit" }

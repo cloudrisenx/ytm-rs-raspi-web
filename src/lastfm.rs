@@ -149,10 +149,15 @@ fn is_current(st: &State, session: &Arc<Session>) -> bool {
 /// Ask the user to allow ytm-rs on last.fm (in their browser) and wait until they do.
 /// Returns the account name.
 pub async fn sign_in(http: &reqwest::Client) -> anyhow::Result<String> {
+    sign_in_with(http, open_browser).await
+}
+
+/// As [`sign_in`], with `open` showing the listener the page to allow it on.
+pub async fn sign_in_with(http: &reqwest::Client, open: impl FnOnce(&str)) -> anyhow::Result<String> {
     let token = call(http, "auth.getToken", &[], None, false).await?;
     let token = token["token"].as_str().ok_or_else(|| anyhow::anyhow!("no token from Last.fm"))?.to_owned();
     let (key, _) = api()?;
-    open_browser(&format!("https://www.last.fm/api/auth/?api_key={key}&token={token}"));
+    open(&format!("https://www.last.fm/api/auth/?api_key={key}&token={token}"));
     let t0 = std::time::Instant::now();
     loop {
         tokio::time::sleep(Duration::from_secs(3)).await;

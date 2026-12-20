@@ -1,0 +1,212 @@
+# Music RasPi on a Raspberry Pi, without a screen
+
+ytm-rs running on a Raspberry Pi: music plays from the 3.5 mm jack, and you control it
+from a web page on your phone or computer on the same network.
+
+Tested on a Raspberry Pi 2B+ (armv7l) with Raspbian 13 (trixie).
+
+## What you need
+
+- A Pi with ALSA (`libasound2`, included in Raspberry Pi OS) and a speaker on the audio jack.
+- Docker on your computer, to build the program. Nothing is built on the Pi.
+
+## Build (on your computer, in the project folder)
+
+Once, make the cross-compiling image:
+
+```sh
+docker build -t ytm-armhf -f raspi/Dockerfile.armv7 raspi
+```
+
+After every change to the code or the web page (the page is built into the program):
+
+```sh
+docker run --rm -v "$PWD:/src" -v ytm-target:/target -v ytm-cargo:/usr/local/cargo/registry \
+  -w /src -e CARGO_TARGET_DIR=/target -e CARGO_PROFILE_RELEASE_LTO=off \
+  -e CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 ytm-armhf sh -c \
+  "cargo build --release --target armv7-unknown-linux-gnueabihf --no-default-features --features headless --bin aeri-headless && cp /target/armv7-unknown-linux-gnueabihf/release/aeri-headless target/"
+```
+
+## Install on the Pi
+
+Replace `pi@PI-ADDRESS` with your Pi's user and address.
+
+1. Copy the program:
+
+   ```sh
+   scp target/aeri-headless pi@PI-ADDRESS:
+   ssh pi@PI-ADDRESS chmod +x aeri-headless
+   ```
+
+2. On the Pi, set the web page's password (8 characters or more):
+
+   ```sh
+   nano ~/aeri.env      # one line: AERI_PASSWORD=your-password
+   chmod 600 ~/aeri.env
+   ```
+
+3. On the Pi, create `/etc/systemd/system/aeri.service` (`sudo nano ...`). Change `pi`
+   if your user has another name:
+
+   ```ini
+   [Unit]
+   Description=Music player (aeri-headless)
+   After=network-online.target sound.target
+   Wants=network-online.target
+
+   [Service]
+   User=pi
+   Environment=AERI_PORT=8766
+   Environment=AERI_HOST=0.0.0.0
+   EnvironmentFile=/home/pi/aeri.env
+   ExecStart=/home/pi/aeri-headless
+   Restart=always
+   RestartSec=5
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+4. Start it:
+
+   ```sh
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now aeri
+   ```
+
+Open `http://PI-ADDRESS:8766` and enter the password.
+
+## Update
+
+Build again, copy, and restart the service:
+
+```sh
+scp target/aeri-headless pi@PI-ADDRESS:aeri-headless.new
+ssh -t pi@PI-ADDRESS "chmod +x aeri-headless.new && mv aeri-headless.new aeri-headless && sudo systemctl restart aeri"
+```
+
+## Show it on a screen (optional)
+
+The dashboard can fill a screen plugged into the Pi's HDMI port (a kiosk, in Chromium).
+Install [the program](#install-on-the-pi) first, then, from your computer:
+
+```sh
+scp raspi/kiosk.sh raspi/aeri-kiosk.service pi@PI-ADDRESS:
+ssh -t pi@PI-ADDRESS "sudo sh kiosk.sh"
+```
+
+It installs `cage` and `chromium` (about 250 MB) and starts at every boot. A mouse or a
+touchscreen is enough: without a real keyboard, one appears on the screen when you click a
+text field. Enter the dashboard password the first time.
+
+A screen is best left to a Pi 3B or newer (not tried on one yet). On a Pi 2B it stutters,
+so on a Pi 2 control the player from your phone.
+
+### Turn the screen off and on
+
+These stop only the screen. The music and the web page keep running.
+
+| To | Run on your computer |
+| --- | --- |
+| Turn it off now | `ssh -t pi@PI-ADDRESS "sudo systemctl stop aeri-kiosk"` |
+| Turn it on again | `ssh -t pi@PI-ADDRESS "sudo systemctl start aeri-kiosk"` |
+| Keep it off, also after a restart | `ssh -t pi@PI-ADDRESS "sudo systemctl disable --now aeri-kiosk"` |
+| Have it start at boot again | `ssh -t pi@PI-ADDRESS "sudo systemctl enable --now aeri-kiosk"` |
+| Uninstall it | `ssh -t pi@PI-ADDRESS "sudo sh kiosk.sh remove"` |
+
+With the screen off, the HDMI port may show the Pi's text console or nothing.
+
+## Sign in to your accounts
+
+The Pi has no screen, so a small Chrome extension sends it your sign-in. On your
+computer, open `chrome://extensions`, turn on Developer mode, click **Load unpacked**
+and pick the `raspi/extension` folder. Then click the extension's icon:
+
+- **Send to Pi** for YouTube Music.
+- **Send Spotify sign-in** to move Spotify playlists over.
+
+If you aren't signed in yet, it opens the sign-in page; sign in and click again.
+Without the extension, you can paste the cookie in the Library or Transfer page.
+
+For Spotify only, the Pi can show the sign-in page inside the dashboard. That needs a
+headless browser on the Pi, which is optional:
+
+```sh
+sudo apt-get install -y --no-install-recommends chromium-headless-shell
+```
+
+Google refuses sign-ins from a headless browser, so YouTube Music has no such option.
+
+A sign-in cookie gives full access to the account. Send it only over your home network
+or https, and never share it.
+
+## Open it from outside your home (optional)
+
+`raspi/nginx-music-raspi.conf` puts the dashboard behind nginx for a Cloudflare Tunnel:
+change `server_name` to your own host name, copy it to `/etc/nginx/sites-enabled/`, run
+`sudo nginx -t && sudo systemctl reload nginx`, and point the tunnel at port 80. The
+password is then the only thing between the internet and your accounts, so use a long one
+or add an access policy in front.
+
+## Features
+
+- Home, Explore, search, artists, albums, queue, radio, the Library tabs, history.
+- Playlists (create, rename, delete, reorder), downloads, Speed dial pins, save and subscribe.
+- Lyrics with source choice, timing, romanization and translation; comments, related songs, credits.
+- Gapless, crossfade, sleep timer, equalizer, speed, reverb and other sound settings.
+- AirPlay and Chromecast speakers; remote control on port 26540.
+- Listen together, transfer and sync from Spotify, ListenBrainz, Last.fm, SponsorBlock.
+
+Not available without a screen: Discord, themes, the mini player, music videos, song
+recognition, Sing and desktop notifications.
+
+## Limits on a Pi 2
+
+The Pi 2 has a 900 MHz processor. On a Pi 2B+:
+
+| Feature | What happens | Advice |
+| --- | --- | --- |
+| Transpose | Playback stutters (measured at 0.69x speed) | Keep it at 0 |
+| Speed 1.25x with **Keep pitch** | Slightly slow (measured at 1.18x) | Turn **Keep pitch** off if it matters |
+| Downloading as MP3 | The Pi converts the audio itself, very slowly | Use the default format |
+| High quality audio (Premium) | Slow to prepare; songs start in standard quality meanwhile | Leave it off |
+| Downloading all liked songs | A large library is heavy on the processor and SD card | Download playlists you need |
+| Images and GIFs in comments | Not shown | |
+| Short sound hiccups | One now and then, for example around a song change | |
+
+Gapless, and crossfade together with the equalizer, reverb and volume normalization,
+keep up on a Pi 2B+.
+
+Remote control listens only on the Pi itself. For a Stream Deck on your computer, keep a
+tunnel open: `ssh -N -L 26540:127.0.0.1:26540 pi@PI-ADDRESS`.
+
+Last.fm needs your own API key from <https://www.last.fm/api/account/create>: add
+`-e YTM_LASTFM_API_KEY=... -e YTM_LASTFM_API_SECRET=...` to the build command.
+
+Listen together uses the relay run by the developer of ytm-rs. It receives your name in
+the room, the queue and the play state, never audio or account details. To use your own
+relay (`server/`), add `Environment=YTM_JAM_SERVER=wss://...` to the service.
+
+## Troubleshooting
+
+| Problem | Try |
+| --- | --- |
+| The page doesn't open | `systemctl status aeri`, then `journalctl -u aeri -n 50` |
+| The service stops right away | The password is shorter than 8 characters, or port 8766 is taken |
+| No sound | Pick the headphone jack in `sudo raspi-config` (System Options, Audio) |
+| The first song is slow to start | Wait a moment; the first song after a start takes longer |
+
+## License
+
+Based on [ytm-rs](https://github.com/grapedjuice/ytm-rs), GPL-3.0.
+
+## What lives where
+
+Everything written for the Pi is in `raspi/`: the program (`src/`), the web page
+(`web/`), the sign-in extension and the Dockerfiles. `src/headless.rs` outside it only
+lists the parts of ytm-rs the Pi program uses.
+
+Changes to ytm-rs's own files: `Cargo.toml` and `Cargo.lock` (the `headless` feature),
+`vendor/alsa/` (correct timestamps on 32-bit Debian), `src/audio.rs`, `src/backend.rs`,
+`src/downloads.rs`, `src/lastfm.rs`, `src/playlist_export.rs`, `src/proxy.rs` and
+`.gitignore`.

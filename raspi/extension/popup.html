@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { width: 280px; margin: 12px; font: 14px system-ui, sans-serif; }
+  input, button { box-sizing: border-box; width: 100%; margin-top: 8px; padding: 8px; font: inherit; }
+</style>
+<form>
+  <label for="address">Dashboard address</label>
+  <input id="address" type="url" required placeholder="http://raspberrypi.local:8766">
+  <button>Send to Pi</button>
+  <button type="button" id="spotify">Send Spotify sign-in</button>
+</form>
+<p id="status" role="status"></p>
+<script src="popup.js"></script>

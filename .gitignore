@@ -12,3 +12,6 @@ server/node_modules/
 target-bisect/
 result
 /.wrangler/
+
+# Daftar tugas pribadi.
+/TASKS.md
