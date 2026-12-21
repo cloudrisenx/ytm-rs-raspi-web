@@ -13,9 +13,10 @@ use std::sync::atomic::Ordering;
 
 use super::Player;
 
-/// ui/jam.rs's numbers.
-const MAX_DRIFT: Duration = Duration::from_millis(350);
-const TICK_EVERY: Duration = Duration::from_secs(15);
+/// Tighter than ui/jam.rs's 350 ms and 15 s: the Pi's output delay moves, so it corrects sooner and
+/// as host sends the position more often.
+const MAX_DRIFT: Duration = Duration::from_millis(150);
+const TICK_EVERY: Duration = Duration::from_secs(5);
 const BEFORE: usize = 20;
 const AFTER: usize = 100;
 /// Between seeks toward the host, so one that lands late isn't chased every half second.
@@ -54,6 +55,10 @@ pub struct Room {
 }
 
 impl Room {
+    pub fn open(&self) -> bool {
+        self.conn.is_some()
+    }
+
     pub fn is_host(&self) -> bool {
         self.conn.is_some() && if self.welcomed { self.host == self.you } else { self.created }
     }
@@ -245,6 +250,8 @@ impl Player {
         let Some((sent, at)) = &self.jam.sent else { return };
         let jumped = (sent.position_at(*at).as_millis() as i64 - tick.pos as i64).abs() > 1500;
         if jumped || (playing && at.elapsed() >= TICK_EVERY) {
+            // For finding out why the room hears the host early or late: what was taken off.
+            log::info!("jam: tick at {} ms, output delay taken off {} ms", tick.pos, self.audio.status.lyric_latency().as_millis());
             conn.send_tick(&tick);
             self.jam.sent = Some((tick, now));
         }

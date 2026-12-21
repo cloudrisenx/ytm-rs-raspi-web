@@ -1,6 +1,7 @@
 //! The player behind the web dashboard: the queue, the requests and the jam.
 
 mod play_queue;
+mod local_source;
 mod web_api;
 mod web_auth;
 mod web_browser;
@@ -10,6 +11,7 @@ mod web_library;
 mod web_lyrics;
 mod web_playback;
 mod web_social;
+mod web_sources;
 mod web_transfer;
 
 use crate::*;
@@ -124,6 +126,11 @@ struct Player {
 }
 
 impl Player {
+    /// `t` as the user's own sources are asked for it. Not in a jam: everyone there hears YouTube's recording.
+    fn asked(&self, t: &Track) -> Option<crate::sources::Song> {
+        if self.jam.open() { None } else { crate::sources::song(t) }
+    }
+
     /// Start the queue's current song, as the interface does (ui/playback.rs).
     fn start(&mut self, at: Duration) {
         let Some(track) = self.queue.current().cloned() else { return };
@@ -138,7 +145,7 @@ impl Player {
             self.radio = None;
         }
         self.ask_segments();
-        self.backend.request(Req::Play { video_id: track.id.clone(), generation: self.generation, at, report: at.is_zero(), song_of, song, ask: None });
+        self.backend.request(Req::Play { video_id: track.id.clone(), generation: self.generation, at, report: at.is_zero(), song_of, song, ask: self.asked(&track) });
     }
 
     fn ask_segments(&self) {
@@ -400,6 +407,8 @@ impl Player {
                 Repeat::One => "one",
             },
             "error": self.error,
+            // What is playing, as the desktop's Song info says it ("FLAC · 24-bit · 96 kHz"), and whose it is.
+            "quality": status.stream_info(self.generation).map(|i| json!({ "text": i.full(), "lossless": i.codec.lossless(), "source": match i.origin { crate::quality::Origin::Source { name } => Some(name), _ => None } })),
             "lyrics_rev": self.lyrics.rev,
             "rating": self.rating(),
             "downloading": self.downloading,
@@ -858,6 +867,18 @@ impl Player {
         if get && path == "/api/outputs" {
             return reply(request, 200, &self.outputs());
         }
+        if get && let Some(id) = path.strip_prefix("/api/local/cover/") {
+            return match local_source::cover(id) {
+                Some((bytes, mime)) => web_auth::send(request, 200, mime, bytes, "private, max-age=86400"),
+                None => web_auth::send(request, 404, "text/plain", b"No cover".to_vec(), "no-store"),
+            };
+        }
+        if get && path == "/api/local" {
+            return reply(request, 200, &local_source::library());
+        }
+        if get && path == "/api/sources" {
+            return reply(request, 200, &web_sources::list());
+        }
         if get && path == "/api/settings" {
             return reply(request, 200, &self.settings_body());
         }
@@ -1125,6 +1146,24 @@ impl Player {
                     return reply(request, 502, &json!({ "error": "The download couldn't be deleted." }));
                 }
             }
+            "/api/sources" => {
+                let id = body["id"].as_str().unwrap_or_default().to_owned();
+                let done = move |request, r: Result<(), String>| match r {
+                    Ok(()) => reply(request, 200, &web_sources::list()),
+                    Err(e) => reply(request, 400, &json!({ "error": e })),
+                };
+                if let Some(url) = body["add"].as_str() {
+                    let url = url.to_owned();
+                    covers.spawn(async move { done(request, web_sources::add(&url).await) });
+                } else if body["test"] == true {
+                    covers.spawn(async move { done(request, web_sources::test(&id).await) });
+                } else if body["remove"] == true {
+                    done(request, web_sources::change(&id, None));
+                } else {
+                    done(request, web_sources::change(&id, body["enabled"].as_bool()));
+                }
+                return;
+            }
             "/api/listenbrainz" => {
                 let text = |key: &str| body[key].as_str().unwrap_or_default().trim().to_owned();
                 let (server, token) = (text("server"), text("token"));
@@ -1257,8 +1296,10 @@ pub fn main() -> anyhow::Result<()> {
     downloads::init(&dir, "", "", false, downloads::FileLyrics::Synced, downloads::FileFormat::Aac, false);
     listenbrainz::init(&dir);
     lastfm::init(&dir);
+    drop(crate::sources::load(&dir)); // the saved list of sources, which playback reads
     i18n::init(None);
 
+    local_source::start();
     let port: u16 = std::env::var("AERI_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8766);
     let host = std::env::var("AERI_HOST").unwrap_or_else(|_| "0.0.0.0".to_owned());
     let mut auth = Auth::new(&dir, std::env::var("AERI_PASSWORD").unwrap_or_default())?;

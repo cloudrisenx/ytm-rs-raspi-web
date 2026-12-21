@@ -254,7 +254,8 @@ impl Player {
         self.audio.status.staged_gen.store(generation, Ordering::Release);
         self.playback.staged = Some(Staged { after, generation, id: track.id.clone(), want_song, song: None });
         let fallback_duration_ms = track.duration.map_or(0, |d| u64::from(d) * 1000);
-        self.backend.request(Req::StageNext { video_id: track.id.clone(), after, generation, song_of: want_song.then_some(track), fallback_duration_ms, ask: None });
+        let ask = self.asked(&track);
+        self.backend.request(Req::StageNext { video_id: track.id.clone(), after, generation, song_of: want_song.then_some(track), fallback_duration_ms, ask });
     }
 
     fn clear_staged(&mut self) {
@@ -530,7 +531,8 @@ impl Player {
             if let Some(next) = next {
                 self.playback.prefetched = next.id.clone();
                 let song_of = self.wants_song(&next).then(|| next.clone());
-                self.backend.request(Req::Prefetch { video_id: next.id, song_of, ask: None, restored: None });
+                let ask = self.asked(&next);
+                self.backend.request(Req::Prefetch { video_id: next.id, song_of, ask, restored: None });
             }
         }
         // shortcut: written every 10 s at most (SD card); a power cut loses that much.

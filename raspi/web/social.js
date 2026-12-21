@@ -212,10 +212,16 @@
       if (!name || name === tab) return $("now").close();
       return showTab(name);
     }
+    // The page's scrollbar goes while the panel is up: the page, its header and the bar take its
+    // lane as padding (.now-up), so nothing behind shifts and no bare strip is left beside them.
+    document.documentElement.style.setProperty("--lane", innerWidth - document.documentElement.clientWidth + "px");
     $("now").show();
-    for (const el of document.querySelectorAll("main, .side")) el.inert = true;
-    // Opened without asking for a panel: always Up next, not whatever was last.
-    showTab(name || "queue");
+    // After the slide's first frame: moving the list and freezing the page inside it made that frame late.
+    requestAnimationFrame(() => {
+      for (const el of document.querySelectorAll("main, .side")) el.inert = true;
+      // Opened without asking for a panel: always Up next, not whatever was last.
+      showTab(name || "queue");
+    });
   }
 
   for (const id of ["open", "bar-expand"]) $(id).addEventListener("click", () => openNow());
@@ -234,10 +240,25 @@
     remember();
   });
   for (const chip of $("now-tabs").children) chip.addEventListener("click", () => showTab(chip.dataset.tab));
+  // The page takes the scrollbar's lane (.now-up) exactly while the panel is open: this runs in the
+  // same task as open() and close(), where the "close" event came late and left the page too narrow.
+  let lockTimer = 0;
+  new MutationObserver(() => {
+    // The page keeps no scrollbar until the panel has slid all the way down (.26 s), so the lane
+    // never shows beside a panel that is still covering the page.
+    const root = document.documentElement;
+    clearTimeout(lockTimer);
+    if ($("now").open) {
+      root.classList.add("now-lock");
+      root.classList.toggle("now-up", wide.matches);
+    } else lockTimer = setTimeout(() => root.classList.remove("now-lock", "now-up"), 260);
+    $("bar-expand").setAttribute("aria-expanded", String($("now").open));
+  }).observe($("now"), { attributes: true, attributeFilter: ["open"] });
   $("now").addEventListener("close", () => {
     if ($("now").open) return;
     for (const el of document.querySelectorAll("main, .side")) el.inert = false;
-    returnQueue();
+    // The list leaves the panel only after the panel is down: moved at once, the panel slid away emptied.
+    setTimeout(() => $("now").open || returnQueue(), 400);
     lit("");
   });
   // Only a modal dialog closes on Escape by itself.

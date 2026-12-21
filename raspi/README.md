@@ -164,6 +164,12 @@ or add an access policy in front.
 Not available without a screen: Discord, themes, the mini player, music videos, song
 recognition, Sing and desktop notifications.
 
+## Your own FLAC files (optional)
+
+Copy your FLAC files into a `hires` folder in the Pi's home folder (`/home/pi/hires`, in album folders such as `Artist - Album/Song.flac`) and restart the player. The Library page then has **My files**, and the files are added once to Settings > Connections > Audio sources.
+
+When you play a song from YouTube Music that is also in your files (same title, same artist, length within a few seconds), the player uses your file instead. Songs YouTube Music does not have cannot be played this way yet. The bar under the song shows what is playing ("FLAC · 24-bit · 96 kHz"). To use other folders, set `AERI_LOCAL_MUSIC` in `aeri.env` (folders separated by `:`).
+
 ## Limits on a Pi 2
 
 The Pi 2 has a 900 MHz processor. On a Pi 2B+:

@@ -227,6 +227,14 @@ function show(next) {
   if (!$("lyrics").hidden) follow();
   $("artists").textContent = state.loading ? "Loading…" : track ? track.artists : "";
   $("mini-artists").textContent = state.loading ? "Loading…" : track ? [track.artists, track.album].filter(Boolean).join(" • ") : "";
+  const quality = $("mini-quality");
+  const shown = !state.loading && track && state.quality?.text ? state.quality : null;
+  quality.hidden = !shown;
+  if (shown) {
+    quality.textContent = shown.text;
+    quality.title = shown.source ? "From " + shown.source : "From YouTube Music";
+    quality.classList.toggle("lossless", shown.lossless);
+  }
   $("bar-time").textContent = clock(seeking ? Number($("mini-seek").value) : state.position) + " / " + clock(state.duration);
   $("duration").textContent = clock(state.duration);
   if (!seeking) {
@@ -1054,6 +1062,7 @@ function select(name) {
   say("");
   if (name === "home" || name === "explore") feed(name);
   if (name === "library") library();
+  if (name === "local") local();
   if (name === "search" && !$("results").childElementCount && !$("results-all").childElementCount) drawSuggestions(recent(), "");
   if (name === "transfer") {
     shownTransfer = "";
@@ -1269,6 +1278,113 @@ $("lb-form").addEventListener("submit", async (event) => {
 $("lb-disconnect").addEventListener("click", async () => {
   if (await send("listenbrainz", { disconnect: true })) account();
 });
+// The songs of the user's own folders. A tap finds the same song on YouTube Music and plays
+// it; the FLAC source (Audio sources) then gives the sound.
+let localTracks = null;
+async function local() {
+  if (!localTracks) {
+    try {
+      localTracks = (await api("local")).tracks;
+    } catch (error) {
+      return say(error.message, 8000);
+    }
+  }
+  $("local-note").textContent = localTracks.length
+    ? localTracks.length + " songs. They play from your files when the source is on and YouTube Music has the same song."
+    : "No songs yet. Put FLAC files in the hires folder of the Pi’s home folder and restart the player.";
+  drawLocal();
+}
+const minutes = (secs) => Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0");
+function drawLocal() {
+  const words = $("local-q").value.toLowerCase().split(/\s+/).filter(Boolean);
+  const albums = new Map();
+  for (const t of localTracks) {
+    if (words.every((w) => (t.title + " " + t.artist + " " + t.album).toLowerCase().includes(w))) {
+      albums.set(t.album, [...(albums.get(t.album) || []), t]);
+    }
+  }
+  $("local").replaceChildren(...[...albums].slice(0, 60).map(([album, list]) => {
+    const section = node("section", "local-album");
+    const cover = node("img", "local-cover");
+    cover.alt = "";
+    cover.loading = "lazy";
+    cover.src = "/api/local/cover/" + list[0].id;
+    cover.addEventListener("error", () => cover.classList.add("blank"));
+    const body = node("div", "local-body");
+    const first = list[0].artist.split(";")[0].replace(/^\./, "");
+    body.append(node("h2", "", album), node("p", "local-meta", first + " · " + list.length + (list.length === 1 ? " song" : " songs")));
+    const ol = node("ol", "local-songs");
+    list.forEach((t, i) => {
+      const row = node("button", "local-row");
+      row.type = "button";
+      row.append(node("span", "n", String(i + 1)), node("span", "t", t.title), node("span", "q", t.quality.replace("FLAC ", "").replace("-bit/", "/").replace(" kHz", "")), node("span", "d", minutes(Number(t.duration))));
+      row.addEventListener("click", () => playLocal(t));
+      const li = node("li", "");
+      li.append(row);
+      ol.append(li);
+    });
+    body.append(ol);
+    section.append(cover, body);
+    return section;
+  }));
+}
+async function playLocal(t) {
+  const plain = (s) => s.toLowerCase().replace(/\(.*?\)|\[.*?\]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const artist = plain(t.artist.split(";")[0].replace(/^\./, ""));
+  say("Finding " + t.title + "…");
+  try {
+    const { tracks } = await api("search?q=" + encodeURIComponent(plain(t.title) + " " + artist));
+    // The same title and length by someone else (a tribute band) is another recording.
+    const hit = tracks.find((x) => plain(x.title) === plain(t.title) && plain(x.artists).includes(artist) && Math.abs(x.duration - t.duration) <= 6);
+    if (!hit) return say("YouTube Music does not have this exact recording, so it cannot play from the files yet.", 8000);
+    say("");
+    play(hit.id);
+  } catch (error) {
+    say(error.message, 8000);
+  }
+}
+$("local-q").addEventListener("input", () => localTracks && drawLocal());
+
+async function sources(path, body) {
+  try {
+    const { sources: list } = await api(path, body);
+    const ul = $("sources");
+    ul.replaceChildren(...list.map((s) => {
+      const li = node("li", "set-line");
+      const label = node("span", "");
+      label.append(node("b", "", s.name), node("small", "", s.host));
+      const on = node("input", "");
+      on.type = "checkbox";
+      on.checked = s.enabled;
+      on.setAttribute("aria-label", "Use " + s.name);
+      on.addEventListener("change", () => sources("sources", { id: s.id, enabled: on.checked }));
+      const test = node("button", "pill quiet", "Test");
+      test.type = "button";
+      test.addEventListener("click", async () => {
+        say("Trying " + s.name + "…");
+        say((await send("sources", { id: s.id, test: true })) ? s.name + " answers." : "");
+      });
+      const remove = node("button", "pill quiet", "Remove");
+      remove.type = "button";
+      remove.addEventListener("click", () => sources("sources", { id: s.id, remove: true }));
+      li.append(label, on, test, remove);
+      return li;
+    }));
+    return true;
+  } catch (error) {
+    say(error.message, 8000);
+    return false;
+  }
+}
+$("source-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  say("Checking…");
+  if (await sources("sources", { add: $("source-url").value })) {
+    $("source-url").value = "";
+    say("Added.");
+  }
+});
+sources("sources");
 $("back").addEventListener("click", () => history.back());
 addEventListener("popstate", ({ state: place }) => {
   if (!place) return;
