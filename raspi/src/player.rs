@@ -361,6 +361,17 @@ impl Player {
         true
     }
 
+    /// A song that fails to open or play gets one more try, from where it was, before the
+    /// error is shown. `reopened` is cleared when a song is started anew.
+    fn retry_or_fail(&mut self, message: String, at: Duration) {
+        if self.reopened || self.ended {
+            return self.fail(message);
+        }
+        log::warn!("{message}; trying again");
+        self.reopened = true;
+        self.start(at);
+    }
+
     fn fail(&mut self, message: String) {
         log::warn!("{message}");
         (self.loading, self.paused, self.ended, self.error) = (false, true, true, Some(message));
@@ -426,7 +437,7 @@ impl Player {
                     self.start(at);
                 }
             }
-            AudioEvent::Error(e) => self.fail(e),
+            AudioEvent::Error(e) => self.retry_or_fail(e, self.audio.status.position_smooth()),
             _ => {}
         }
     }
@@ -690,7 +701,7 @@ impl Player {
             }
             Resp::Downloaded { title, .. } => self.answer(&Waiting::Download(title), 200, &json!({})),
             Resp::LoadFailed { load, .. } => self.answer(&Waiting::Playlist(load), 502, &json!({ "error": "That list didn't load." })),
-            Resp::PlayError { generation, msg, .. } if generation == self.generation => self.fail(msg),
+            Resp::PlayError { generation, msg, .. } if generation == self.generation => self.retry_or_fail(msg, self.from),
             Resp::Error(e) => self.fail_waiting(&e),
             Resp::Offline => self.fail_waiting("No internet connection."),
             _ => {}

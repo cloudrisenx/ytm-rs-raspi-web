@@ -22,6 +22,9 @@
   </p>
 </div>
 
+> [!IMPORTANT]
+> **Most of the code written for the Raspberry Pi in this fork was written by an AI coding agent.** It was directed, run and tried out on a Pi 2B+ by the person who keeps this fork. Not every part has been reviewed line by line, and not every feature has been tried with real accounts and devices. Read the code you rely on, and keep your own backups. The changes to ytm-rs's files are small and listed in [What this fork changes](#what-this-fork-changes).
+
 <p align="center">
   <img src="docs/screenshots/desktop-home.png" alt="Home in the web dashboard: mood filters, Quick picks, albums, the sidebar and the player bar" width="100%">
 </p>
@@ -62,7 +65,7 @@ The desktop app's own README is kept in [docs/README.ytm-rs.md](docs/README.ytm-
 
 **Listening**
 - **Your music feed:** Home with its shelves and mood chips, Explore, and Speed dial pins.
-- **Search:** songs, albums, artists and playlists, with suggestions, and artist and album pages.
+- **Search:** songs, albums, artists and playlists, with suggestions and your recent searches (kept on your device), and artist and album pages.
 - **Your library:** liked songs, albums, artists, playlists, podcasts, uploads and history. Create, rename, reorder and delete your own playlists.
 - **Playback:** queue with drag to reorder, song radio, autoplay, shuffle and Smart shuffle, repeat, gapless playback, crossfade and a sleep timer.
 - **Sound:** volume normalization, a 10-band equalizer with presets, reverb, balance, mono, crossfeed, speed and Skip silence.
@@ -78,7 +81,7 @@ The desktop app's own README is kept in [docs/README.ytm-rs.md](docs/README.ytm-
 **Together and across services**
 - **Listen together:** share a code and hear the same song as your friends.
 - **Transfer from Spotify:** move playlists and Liked Songs over, and keep them in sync.
-- **Scrobbling:** ListenBrainz, and Last.fm with your own API key.
+- **Scrobbling:** ListenBrainz. Last.fm is off in the ready-made program: it needs an API key built in, and Last.fm now asks for a Pro subscription to make one ([build it yourself](raspi/README.md) if you have a key).
 - **SponsorBlock:** skips the non-music parts of music videos.
 - **Remote and Stream Deck:** remote control on port 26540.
 
@@ -152,7 +155,7 @@ Everything written for the Pi is in [raspi/](raspi/). The desktop app still buil
 ## Notes
 
 - A Pi 2 is slow for a few things: transpose stutters, MP3 downloads and Premium high quality are slow, and there is a short sound hiccup now and then. See [Limits on a Pi 2](raspi/README.md#limits-on-a-pi-2).
-- Not every feature has been tried with real accounts and devices yet, AirPlay and Chromecast speakers among them.
+- Most of the Pi code was written by an AI coding agent (see the note at the top). Not every feature has been tried with real accounts and devices yet, AirPlay and Chromecast speakers among them.
 - A sign-in cookie gives full access to the account. Send it only over your home network or https, and never share it.
 - Listen together uses the relay run by the developer of ytm-rs, which receives your name in the room, the queue and the play state, never audio or account details.
 - [Privacy](PRIVACY.md) lists the services ytm-rs talks to and why.

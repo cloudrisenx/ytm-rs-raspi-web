@@ -862,3 +862,20 @@ body:has(#osk:not([hidden])) { padding-bottom: 320px; }
   #now:not([open]), #menu:not([open]) { transition-duration: .22s; }
   #ask:not([open]) { transition-duration: .15s; }
 }
+
+/* Search suggestions and recent searches, a list under the box. */
+#sug { margin-bottom: 8px; }
+#sug button { display: flex; align-items: center; gap: 16px; width: 100%; min-height: 52px; padding: 0 4px; text-align: left; }
+#sug button svg { width: 20px; height: 20px; flex: none; color: var(--muted); }
+#sug .sug-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 4px 0; color: var(--muted); font-size: 13px; font-weight: 600; }
+#sug .sug-head button { width: auto; min-height: 44px; padding: 0 8px; color: var(--ink); }
+#v-search.suggesting :is(.top, #results, #results-all) { display: none; }
+@media (hover: hover) { #sug button:hover { background: #ffffff0d; } }
+@media (prefers-reduced-motion: no-preference) { #sug > * { animation: fade .15s ease-out; } }
+
+/* Search box: our clear button, not the browser's mark and list arrow. */
+#q::-webkit-search-cancel-button, #q::-webkit-search-decoration { appearance: none; display: none; }
+#q::-webkit-calendar-picker-indicator { display: none !important; }
+#q-clear { flex: none; display: grid; place-items: center; align-self: stretch; width: 44px; margin-right: -14px; border-radius: 50%; color: var(--muted); }
+#q-clear svg { width: 20px; height: 20px; }
+@media (hover: hover) { #q-clear:hover { color: var(--ink); } }

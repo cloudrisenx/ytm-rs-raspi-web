@@ -307,16 +307,23 @@ if (quiet) {
   navigator.mediaSession.setActionHandler("seekto", (event) => send("seek", { position: event.seekTime }));
 }
 
+let lost = 0; // polls in a row that got no answer
 async function poll() {
   // A phone with the screen off keeps looking while it shows the controls.
   if (!document.hidden || (quiet && !quiet.paused)) {
     try {
-      show(await api("state"));
+      const next = await api("state");
+      // Back after the Pi was away (a restart or an update): load the page again, it may be new.
+      if (lost >= 3) return location.reload();
+      lost = 0;
+      show(next);
     } catch (error) {
-      say(error.message, 8000);
+      lost++;
+      say(lost < 3 ? error.message : "Reconnecting to the player…", lost < 3 ? 8000 : 0);
     }
   }
-  setTimeout(poll, 1000);
+  // Quick while a song is on its way, so the bar and the title do not trail behind it.
+  setTimeout(poll, lost ? 2000 : state?.loading ? 250 : 1000);
 }
 
 // The player only queues from the list it answered last; a row from an older list starts radio.
@@ -1047,6 +1054,7 @@ function select(name) {
   say("");
   if (name === "home" || name === "explore") feed(name);
   if (name === "library") library();
+  if (name === "search" && !$("results").childElementCount && !$("results-all").childElementCount) drawSuggestions(recent(), "");
   if (name === "transfer") {
     shownTransfer = "";
     transfer();
@@ -1083,6 +1091,7 @@ async function search() {
   const words = $("q").value.trim();
   if (!words) return;
   $("q").blur();
+  remember_search(words);
   if ($("v-search").hidden) {
     select("search");
     remember();
@@ -1117,20 +1126,77 @@ for (const chip of document.querySelectorAll("[data-filter]")) {
     search();
   });
 }
+// Under the search box: what was searched before while it is empty, the Pi's suggestions
+// while typing. The searches are kept on this device only.
+const recent = () => JSON.parse(localStorage.getItem("recent-searches") || "[]");
+function remember_search(words) {
+  localStorage.setItem("recent-searches", JSON.stringify([words, ...recent().filter((w) => w !== words)].slice(0, 8)));
+}
+function drawSuggestions(list, words) {
+  const box = $("sug");
+  box.replaceChildren();
+  if (words) {
+    box.append(...list.map((text) => suggestion(text)));
+  } else if (list.length) {
+    const head = node("div", "sug-head", "Recent searches");
+    const clear = node("button", "", "Clear");
+    clear.type = "button";
+    clear.addEventListener("click", () => {
+      localStorage.removeItem("recent-searches");
+      drawSuggestions([], "");
+    });
+    head.append(clear);
+    box.append(head, ...list.map((text) => suggestion(text)));
+  }
+  box.hidden = !box.childElementCount;
+  $("v-search").classList.toggle("suggesting", !box.hidden);
+}
+function suggestion(text) {
+  const button = node("button", "", text);
+  button.type = "button";
+  button.insertAdjacentHTML("afterbegin", '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-search"/></svg>');
+  button.addEventListener("click", () => {
+    $("q").value = text;
+    clearMark();
+    search();
+  });
+  return button;
+}
 let typing;
-$("q").addEventListener("input", () => {
+async function suggest() {
   clearTimeout(typing);
+  const words = $("q").value.trim();
+  if (!words) return drawSuggestions(recent(), "");
   typing = setTimeout(async () => {
-    const words = $("q").value.trim();
-    if (!words) return;
     try {
       const { suggestions } = await api("suggest?q=" + encodeURIComponent(words));
-      if (words === $("q").value.trim()) $("suggestions").replaceChildren(...suggestions.map((text) => new Option("", text)));
+      if (words === $("q").value.trim() && document.activeElement === $("q")) drawSuggestions(suggestions.slice(0, 8), words);
     } catch {
       // Suggestions are a convenience: typing and searching still work without them.
     }
-  }, 300);
+  }, 250);
+}
+// The browser's own clear mark and list arrow are hidden; this one is ours.
+const clearMark = () => ($("q-clear").hidden = !$("q").value);
+$("q").addEventListener("input", () => {
+  clearMark();
+  suggest();
 });
+$("q").addEventListener("focus", () => {
+  clearMark();
+  suggest();
+});
+$("q-clear").addEventListener("click", () => {
+  $("q").value = "";
+  clearMark();
+  $("q").focus();
+});
+// A tap on a suggestion must not take the focus off the box first.
+$("sug").addEventListener("pointerdown", (event) => event.preventDefault());
+$("q").addEventListener("blur", () => setTimeout(() => {
+  $("sug").hidden = true;
+  $("v-search").classList.remove("suggesting");
+}, 120));
 
 for (const box of document.querySelectorAll("[data-setting]")) {
   box.addEventListener("change", async () => {
