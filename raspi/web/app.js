@@ -1132,12 +1132,10 @@ const recent = () => JSON.parse(localStorage.getItem("recent-searches") || "[]")
 function remember_search(words) {
   localStorage.setItem("recent-searches", JSON.stringify([words, ...recent().filter((w) => w !== words)].slice(0, 8)));
 }
-function drawSuggestions(list, words) {
+function drawSuggestions(list, words, hits = []) {
   const box = $("sug");
   box.replaceChildren();
-  if (words) {
-    box.append(...list.map((text) => suggestion(text)));
-  } else if (list.length) {
+  if (!words && list.length) {
     const head = node("div", "sug-head", "Recent searches");
     const clear = node("button", "", "Clear");
     clear.type = "button";
@@ -1146,21 +1144,45 @@ function drawSuggestions(list, words) {
       drawSuggestions([], "");
     });
     head.append(clear);
-    box.append(head, ...list.map((text) => suggestion(text)));
+    box.append(head);
   }
-  box.hidden = !box.childElementCount;
-  $("v-search").classList.toggle("suggesting", !box.hidden);
+  // As YouTube Music: two searches, then the songs and albums it finds, then the rest.
+  const terms = list.map((text) => suggestion(text, words));
+  const found = hits.length ? node("ul", "songs") : null;
+  if (found) found.append(...itemRows(hits));
+  box.append(...terms.slice(0, 2), ...(found ? [found] : []), ...terms.slice(2));
+  const open = Boolean(box.childElementCount);
+  box.hidden = !open;
+  $("v-search").classList.toggle("suggesting", open);
+  $("search").classList.toggle("suggesting", open);
 }
-function suggestion(text) {
-  const button = node("button", "", text);
+// The part already typed, then what the search adds in bold; the arrow puts it in the box.
+function suggestion(text, typed) {
+  const row = node("div", "sug-row");
+  const button = node("button", "");
   button.type = "button";
   button.insertAdjacentHTML("afterbegin", '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-search"/></svg>');
+  const start = typed && text.toLowerCase().startsWith(typed.toLowerCase()) ? typed.length : 0;
+  const label = node("span", "", text.slice(0, start));
+  label.append(node("b", "", text.slice(start)));
+  button.append(label);
   button.addEventListener("click", () => {
     $("q").value = text;
     clearMark();
     search();
   });
-  return button;
+  const fill = node("button", "sug-fill");
+  fill.type = "button";
+  fill.setAttribute("aria-label", "Put " + text + " in the search box");
+  fill.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 15h2V8.41L18.59 20 20 18.59 8.41 7H15V5H5z"/></svg>';
+  fill.addEventListener("click", () => {
+    $("q").value = text + " ";
+    clearMark();
+    $("q").focus();
+    suggest();
+  });
+  row.append(button, fill);
+  return row;
 }
 let typing;
 async function suggest() {
@@ -1169,8 +1191,8 @@ async function suggest() {
   if (!words) return drawSuggestions(recent(), "");
   typing = setTimeout(async () => {
     try {
-      const { suggestions } = await api("suggest?q=" + encodeURIComponent(words));
-      if (words === $("q").value.trim() && document.activeElement === $("q")) drawSuggestions(suggestions.slice(0, 8), words);
+      const { suggestions, hits } = await api("suggest?q=" + encodeURIComponent(words));
+      if (words === $("q").value.trim() && document.activeElement === $("q")) drawSuggestions(suggestions.slice(0, 8), words, hits);
     } catch {
       // Suggestions are a convenience: typing and searching still work without them.
     }
@@ -1196,7 +1218,9 @@ $("sug").addEventListener("pointerdown", (event) => event.preventDefault());
 $("q").addEventListener("blur", () => setTimeout(() => {
   $("sug").hidden = true;
   $("v-search").classList.remove("suggesting");
+  $("search").classList.remove("suggesting");
 }, 120));
+$("q-back").addEventListener("click", () => $("q").blur());
 
 for (const box of document.querySelectorAll("[data-setting]")) {
   box.addEventListener("change", async () => {

@@ -866,6 +866,14 @@ body:has(#osk:not([hidden])) { padding-bottom: 320px; }
 /* Search suggestions and recent searches, a list under the box. */
 #sug { margin-bottom: 8px; }
 #sug button { display: flex; align-items: center; gap: 16px; width: 100%; min-height: 52px; padding: 0 4px; text-align: left; }
+#sug .sug-row { display: flex; }
+#sug .sug-row > button:first-child { flex: 1; min-width: 0; font-weight: 400; }
+#sug .sug-row b { font-weight: 700; }
+#sug .sug-fill { flex: none; width: 48px; justify-content: center; padding: 0; }
+#sug .songs { margin: 4px 0; }
+#q-back { display: none; flex: none; place-items: center; width: 40px; height: 40px; margin-left: -10px; border-radius: 50%; color: var(--ink); }
+#search.suggesting > svg:first-child { display: none; }
+#search.suggesting #q-back { display: grid; }
 #sug button svg { width: 20px; height: 20px; flex: none; color: var(--muted); }
 #sug .sug-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 4px 0; color: var(--muted); font-size: 13px; font-weight: 600; }
 #sug .sug-head button { width: auto; min-height: 44px; padding: 0 8px; color: var(--ink); }

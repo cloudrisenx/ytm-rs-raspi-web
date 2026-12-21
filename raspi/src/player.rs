@@ -475,9 +475,10 @@ impl Player {
                     }
                 }
             }
-            Resp::Suggest { query, terms, .. } => {
+            Resp::Suggest { query, terms, hits, .. } => {
                 let terms: Vec<&str> = terms.iter().map(|s| s.text.as_str()).collect();
-                let body = json!({ "suggestions": terms });
+                let hits: Vec<Value> = hits.iter().take(4).map(|c| self.item(c)).collect();
+                let body = json!({ "suggestions": terms, "hits": hits });
                 self.answer(&Waiting::Suggest(query), 200, &body);
             }
             Resp::Home(home) => {
