@@ -3028,6 +3028,8 @@ impl Backend {
             }
             (None, ready) => ready,
         };
+        // Pi fork: a codec asked for in the quality menu opens its own stream, not the one already open.
+        let ready = ready.filter(|_| !FORCED.lock().unwrap().as_ref().is_some_and(|(id, _)| *id == video_id));
         let shared = match ready {
             Some(s) => {
                 log::debug!("play {video_id} (gen {generation}): using buffered stream");
