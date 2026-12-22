@@ -1055,6 +1055,7 @@ function view(name) {
   for (const section of document.querySelectorAll("main > section")) section.hidden = section.id !== "v-" + name;
   for (const button of document.querySelectorAll("[data-view]")) button.toggleAttribute("aria-current", button.dataset.view === tab);
   scrollTo(0, 0);
+  document.querySelector("main").scrollTo(0, 0);
 }
 
 function select(name) {

@@ -930,6 +930,13 @@ body:has(#osk:not([hidden])) { padding-bottom: 320px; }
    content, header and the bar keep their places, and their backgrounds fill the lane. */
 html.now-up main { padding-right: calc(28px + var(--lane, 0px)); }
 html.now-up .topbar { margin-right: calc(-28px - var(--lane, 0px)); padding-right: calc(28px + var(--lane, 0px)); }
-html.now-up .mini { padding-right: calc(12px + var(--lane, 0px)); }
-/* The seek line keeps its length while the lane is borrowed, so its knob does not slide back and forth. */
-html.now-up #mini-seek { width: calc(100% - var(--lane, 0px)); }
+/* The bar keeps its own size and place; the lane beside it is painted as part of it, seek line included. */
+html.now-up .mini { right: var(--lane, 0px); }
+html.now-up .mini::after { content: ""; position: absolute; top: -1.5px; bottom: 0; left: 100%; width: var(--lane, 0px); background: linear-gradient(var(--raised), var(--raised)) 0 0 / 100% 3px no-repeat, var(--bar); pointer-events: none; }
+
+/* Desktop: the content scrolls, not the whole page. Its scrollbar ends above the player bar, so the bar and
+   its seek line run edge to edge, and Now playing opening takes no scrollbar away from anything. */
+@media (min-width: 900px) {
+  html, body { height: 100%; overflow: hidden; }
+  main { height: 100dvh; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+}

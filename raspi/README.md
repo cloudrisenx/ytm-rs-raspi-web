@@ -220,3 +220,9 @@ Changes to ytm-rs's own files: `Cargo.toml` and `Cargo.lock` (the `headless` fea
 `vendor/alsa/` (correct timestamps on 32-bit Debian), `src/audio.rs`, `src/backend.rs`,
 `src/downloads.rs`, `src/lastfm.rs`, `src/playlist_export.rs`, `src/proxy.rs` and
 `.gitignore`.
+
+## Bit-perfect output (USB DAC)
+
+With a sound card that takes the song's own sample rate (a USB DAC opened as `hw:`, picked in Settings), the player opens it at that rate (44.1, 48, 96 kHz ...) and in the deepest format it lists, so the song is not resampled. It is the only change outside `raspi/`: [`patches/audio-output-rate.patch`](patches/audio-output-rate.patch) against `src/audio.rs`. After merging a newer ytm-rs, `git apply raspi/patches/audio-output-rate.patch` shows whether it still fits.
+
+Limits: a song that follows the last without a gap, or a crossfade, keeps the earlier rate (resampled); a change of rate reopens the card, so there is a short pause. Volume under 100 %, volume normalization and the equalizer still change the samples.

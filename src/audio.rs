@@ -1200,12 +1200,14 @@ fn slider_gain(status: &AudioStatus, v: f32) -> f32 {
 /// more would make pause and volume feel late. The device's default format, else any
 /// it takes at that rate. `None` leaves it to the usual opening.
 #[cfg(not(feature = "gui"))]
-fn open_deep_sink<E: FnMut(rodio::cpal::Error) + Send + Clone + 'static>(device: &rodio::cpal::Device, on_error: E) -> Option<MixerDeviceSink> {
+fn open_deep_sink<E: FnMut(rodio::cpal::Error) + Send + Clone + 'static>(device: &rodio::cpal::Device, rate: u32, on_error: E) -> Option<MixerDeviceSink> {
     use rodio::cpal::traits::DeviceTrait;
     let default = device.default_output_config().ok()?;
-    let rate = default.sample_rate();
     let others = device.supported_output_configs().ok()?.filter_map(move |range| range.try_with_sample_rate(rate));
-    std::iter::once(default).chain(others).find_map(|config| {
+    // The deepest format first: a 24-bit song on a card that lists 16-bit first would lose 8 bits.
+    let mut configs: Vec<_> = std::iter::once(default).chain(others).filter(|c| c.sample_rate() == rate).collect();
+    configs.sort_by_key(|c| std::cmp::Reverse(c.sample_format().sample_size()));
+    configs.into_iter().find_map(|config| {
         let channels = std::num::NonZero::new(output_channels(config.channels()))?;
         DeviceSinkBuilder::from_device(device.clone())
             .ok()?
@@ -1216,6 +1218,13 @@ fn open_deep_sink<E: FnMut(rodio::cpal::Error) + Send + Clone + 'static>(device:
             .open_stream()
             .ok()
     })
+}
+
+/// Pi fork: the rates (lowest, highest) the device takes as they are, without the system resampling.
+#[cfg(not(feature = "gui"))]
+fn rate_ranges(device: &rodio::cpal::Device) -> Vec<(u32, u32)> {
+    use rodio::cpal::traits::DeviceTrait;
+    device.supported_output_configs().map(|r| r.map(|c| (c.min_sample_rate(), c.max_sample_rate())).collect()).unwrap_or_default()
 }
 
 /// The level volume normalization brings songs to.
@@ -1330,6 +1339,13 @@ struct Output {
     /// Set by the device's error callback.
     lost: Arc<AtomicBool>,
     checked: Instant,
+    /// Pi fork: the rate our mixer, and the device when it takes it, runs at: the playing song's own
+    /// where the sound card has it (`retune`), else what the device defaults to.
+    #[cfg_attr(feature = "gui", allow(dead_code))]
+    rate: std::num::NonZero<u32>,
+    /// Pi fork: the rates the device takes, asked when it was let go: an open `hw:` device can't be asked.
+    #[cfg_attr(feature = "gui", allow(dead_code))]
+    ranges: Vec<(u32, u32)>,
 }
 
 /// How many channels to open an output device with, given what it defaults to: stereo at
@@ -1366,6 +1382,8 @@ impl Output {
             destination,
             lost,
             checked: Instant::now(),
+            rate,
+            ranges: Vec::new(),
         };
         (output, found)
     }
@@ -1386,6 +1404,28 @@ impl Output {
         self.sink = None;
         self.remote = None;
         self.connecting = None;
+    }
+
+    /// Pi fork (raspi/patches/audio-output-rate.patch): a sound card that takes the song's own rate gets it, the mixer rebuilt at that rate, so
+    /// the song isn't resampled on the way (a 44.1 kHz file on a card that defaults to 48).
+    /// `None`: nothing to do (the rate's the same, a speaker plays, or the card doesn't take
+    /// it). `Some(false)`: the card didn't open again. The caller makes sure no song still
+    /// sounds from the old mixer, and makes a new player.
+    #[cfg(not(feature = "gui"))]
+    fn retune(&mut self, rate: std::num::NonZero<u32>, tx: Sender<AudioCmd>, status: &AudioStatus) -> Option<bool> {
+        if rate == self.rate || self.sink.is_none() || self.remote.is_some() || !self.ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&rate.get())) {
+            return None;
+        }
+        self.close();
+        let Some(old) = self.take_source() else { return Some(false) };
+        let channels = rodio::Source::channels(&old);
+        drop(old);
+        let (mixer, source) = rodio::mixer::mixer(channels, rate);
+        self.mixer = mixer;
+        *self.slot.lock().unwrap() = Some(source);
+        self.rate = rate;
+        log::info!("audio: output rate {rate} Hz, the song's own");
+        Some(self.open(tx, status))
     }
 
     /// Whether the speakers in use pause themselves: see `destination::Stream::pauses`.
@@ -1535,6 +1575,10 @@ impl Output {
             return false;
         };
         let id = device_id(&device);
+        #[cfg(not(feature = "gui"))]
+        {
+            self.ranges = rate_ranges(&device);
+        }
         // One that plays on is only logged, and not each time: a buffer can come late many
         // times a second.
         let mut glitch: Option<(Instant, u32)> = None;
@@ -1560,7 +1604,10 @@ impl Output {
         let wanted = output_channels(default_channels);
         let capped = wanted != default_channels;
         #[cfg(not(feature = "gui"))]
-        let deep_sink = open_deep_sink(&device, on_error.clone());
+        let default_rate = device.default_output_config().ok().map(|c| c.sample_rate());
+        #[cfg(not(feature = "gui"))]
+        let deep_sink = open_deep_sink(&device, self.rate.get(), on_error.clone())
+            .or_else(|| default_rate.filter(|&r| r != self.rate.get()).and_then(|r| open_deep_sink(&device, r, on_error.clone())));
         #[cfg(feature = "gui")]
         let deep_sink: Option<MixerDeviceSink> = None;
         let stereo_sink = if deep_sink.is_some() {
@@ -2252,6 +2299,16 @@ fn run(
                     wake();
                 }
                 clear_queued(&mut queued, &mut prepare_sent, true);
+                // Not while another song still sounds (a crossfade): its players are on this mixer.
+                #[cfg(not(feature = "gui"))]
+                if fading.iter().all(|f| f.player.empty())
+                    && leaving.is_empty()
+                    && let Some(rate) = std::num::NonZero::new(rodio::Source::sample_rate(&decoder).get())
+                    && output.retune(rate, tx.clone(), &status) == Some(false)
+                {
+                    let _ = events.send(AudioEvent::Error(crate::tr!("audio-no-device").to_owned()));
+                    wake();
+                }
                 clear(&mut player, &output);
                 // A song asked for while paused plays. What was fading out under the paused
                 // one goes, rather than come back up.
@@ -3836,7 +3893,7 @@ mod tests {
         use std::num::NonZero;
         let (mixer, source) = rodio::mixer::mixer(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap());
         // Let go of while paused: nothing pulls the mixer.
-        let output = Output { mixer, slot: Arc::new(std::sync::Mutex::new(Some(source))), sink: None, remote: None, connecting: None, handshake: None, remote_retry: true, notice: None, speaker_level: None, device: None, destination: Destination::default(), lost: Default::default(), checked: Instant::now() };
+        let output = Output { mixer, slot: Arc::new(std::sync::Mutex::new(Some(source))), sink: None, remote: None, connecting: None, handshake: None, remote_retry: true, notice: None, speaker_level: None, device: None, destination: Destination::default(), lost: Default::default(), checked: Instant::now(), rate: std::num::NonZero::new(48_000).unwrap(), ranges: Vec::new() };
         let mut player = Player::connect_new(&output.mixer);
         player.set_volume(0.5);
         player.append(rodio::buffer::SamplesBuffer::new(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap(), vec![0.0; 96_000]));
@@ -3854,7 +3911,7 @@ mod tests {
         use std::num::NonZero;
         let (mixer, source) = rodio::mixer::mixer(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap());
         // Playing, through a device that stopped pulling before it reported itself gone.
-        let output = Output { mixer, slot: Arc::new(std::sync::Mutex::new(None)), sink: None, remote: None, connecting: None, handshake: None, remote_retry: true, notice: None, speaker_level: None, device: None, destination: Destination::default(), lost: Default::default(), checked: Instant::now() };
+        let output = Output { mixer, slot: Arc::new(std::sync::Mutex::new(None)), sink: None, remote: None, connecting: None, handshake: None, remote_retry: true, notice: None, speaker_level: None, device: None, destination: Destination::default(), lost: Default::default(), checked: Instant::now(), rate: std::num::NonZero::new(48_000).unwrap(), ranges: Vec::new() };
         let mut player = Player::connect_new(&output.mixer);
         player.set_volume(0.25);
         player.append(rodio::buffer::SamplesBuffer::new(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap(), vec![0.5; 96_000]));
