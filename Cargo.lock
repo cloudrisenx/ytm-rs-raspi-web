@@ -8381,6 +8381,7 @@ dependencies = [
 name = "ytm-rs"
 version = "0.5.0"
 dependencies = [
+ "alsa",
  "anyhow",
  "base64 0.22.1",
  "bytes",

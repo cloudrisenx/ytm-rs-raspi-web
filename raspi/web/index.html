@@ -155,6 +155,7 @@
           <div class="card-set">
             <div><label class="field">Play on<select id="output"></select></label><p class="hint" id="output-state"></p></div>
             <label class="switch"><span>Network speakers<small>Look for AirPlay and Chromecast speakers</small></span><input type="checkbox" id="speaker-search"></label>
+            <label class="switch"><span>Raspi as a speaker<small id="net-speaker-note">Show this Pi as an AirPlay speaker named “Raspi”. Sound from your computer plays on the selected output, and the Pi’s own player waits.</small></span><input type="checkbox" id="net-speaker"></label>
           </div>
         </section>
         <section class="set-cat" data-cat="equalizer" data-name="Equalizer" hidden>
@@ -357,12 +358,13 @@
       <select id="lyric-target" aria-label="Translation language"></select>
     </div>
   </div>
-  <div class="words big"><span class="name" id="title"></span><button type="button" class="by" id="artists"></button></div>
+  <div class="words big"><span class="name" id="title"></span><button type="button" class="by" id="artists"></button><span class="quality" id="now-quality" hidden></span></div>
   <div class="actions">
     <button type="button" class="chip" id="like" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-like"/></svg>Like</button>
     <button type="button" class="chip" id="dislike" aria-pressed="false">Dislike</button>
     <button type="button" class="chip" id="lyrics-toggle" aria-pressed="false">Lyrics</button>
     <button type="button" class="chip" id="now-queue">Queue</button>
+    <button type="button" class="chip narrow" id="now-output" aria-haspopup="dialog">Output</button>
     <button type="button" class="chip" id="more" aria-haspopup="dialog">More</button>
   </div>
   <p class="status" role="status"></p>

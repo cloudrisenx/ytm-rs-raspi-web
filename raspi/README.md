@@ -230,3 +230,9 @@ Nothing in `src/` is changed for the Pi except the file `src/headless.rs` (the P
 A USB card opened direct stays open while nothing plays (opened at start, and not let go after 30 seconds), streaming silence: many DACs hiss or hum through the speakers when the stream is closed. The cost is a little CPU and a card that never sleeps. The built-in jack and HDMI are let go as before.
 
 Limits: a song that follows the last without a gap, or a crossfade, keeps the earlier rate (resampled); a change of rate reopens the card, so there is a short pause. Volume under 100 %, volume normalization and the equalizer still change the samples.
+
+## Direct output (USB DAC)
+
+The Pi 2B+ can't feed 176.4 or 192 kHz through the usual audio engine in time (it underruns and goes silent), so the engine is held to 96 kHz (`AERI_MAX_RATE`). FLAC files from My files skip the engine instead: on a USB card opened direct, a thread of their own ([`src/direct.rs`](src/direct.rs)) reads the file from disk, decodes it and writes it to ALSA at the file's own rate, 16-bit files as S16_LE and deeper ones as S32_LE, with a 200 ms buffer. At 100 % volume the samples go out unchanged. Pause, seek, volume, position and the end of the song work as usual.
+
+It is used only when nothing changes the sound: speed and pitch at 1x, the equalizer, stereo settings and reverb off, and no volume normalization on the song. Otherwise, with the built-in jack, HDMI or network speakers, for songs from YouTube, and if the card or the file won't open, the song plays through the usual engine. Each song reopens the card at its own rate, so there is a short pause between songs (no gapless or crossfade). Switching the output mid-song reopens the song where it was. Set `AERI_DIRECT=0` to turn it off. The log shows `audio: direct output 192000 Hz S32 for ...` when it starts and `audio: direct output ended` when it stops.

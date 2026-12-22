@@ -3120,6 +3120,8 @@ impl Backend {
             }
             Ok(d)
         };
+        // Pi fork: one of My files may play straight to a USB DAC (audio/direct.rs).
+        crate::audio::direct::offer(generation, listed);
         tokio::task::spawn_blocking(move || match open() {
             Ok(decoder) => {
                 log::debug!("play gen {generation}: decoder ready at {at:?} in {:?}", t0.elapsed());
@@ -3489,6 +3491,13 @@ impl Backend {
     /// The saved download, the song at one of the user's own sources, the copy kept on
     /// disk, or a stream URL to download from (`places`).
     async fn find_stream(&self, video_id: &str, ask: Option<Ask>, cancel: ytdlp::Cancel<'_>) -> anyhow::Result<Found> {
+        // Pi fork: the song asked in one codec (the dashboard's quality menu): straight from YouTube.
+        let forced = FORCED.lock().unwrap().take_if(|(id, _)| id == video_id);
+        if let Some((_, want)) = forced {
+            let _looking = self.listed.looking(video_id);
+            let (source, s) = self.resolve(video_id, want, cancel).await?;
+            return Ok(Found::Url(source, s));
+        }
         // (A source whose file of it stopped, or wasn't it, lately is passed over in `open_from_sources`.)
         let ask = ask.filter(|_| crate::sources::enabled());
         for place in places(ask.is_some(), self.audio_cache.load(Ordering::Relaxed) > 0) {
@@ -4591,6 +4600,13 @@ impl Backend {
     pub fn history_account(&self) -> Option<String> {
         self.api.account().and_then(|s| s.history_key())
     }
+}
+
+/// Pi fork: the next time YouTube's stream of this song is opened, it is this codec's.
+static FORCED: std::sync::Mutex<Option<(String, Want)>> = std::sync::Mutex::new(None);
+
+pub fn force_codec(id: &str, opus: bool) {
+    *FORCED.lock().unwrap() = Some((id.to_owned(), if opus { Want::Opus } else { Want::Aac }));
 }
 
 static HISTORY_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

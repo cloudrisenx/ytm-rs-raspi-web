@@ -82,7 +82,12 @@ impl Player {
 
     /// Asks YouTube Music once how the playing song is rated.
     pub(super) fn ask_rating(&mut self) {
-        let Some(id) = self.queue.current().map(|t| &t.id) else { return };
+        let Some(track) = self.queue.current().cloned() else { return };
+        let id = &super::rate_id(&track.id);
+        // A file of My files is searched for on YouTube Music once, to be liked there.
+        if track.id.starts_with("local-") && *id == track.id {
+            return self.match_local(&track);
+        }
         if *id != self.devices.asked && !self.devices.liked.contains_key(id) && self.backend.signed_in_now() {
             self.devices.asked = id.clone();
             self.backend.request(Req::SongRating { video_id: id.clone(), round: 0 });
@@ -94,7 +99,7 @@ impl Player {
     }
 
     pub(super) fn rating(&self) -> Option<&'static str> {
-        let rating = self.queue.current().and_then(|t| self.devices.liked.get(&t.id))?;
+        let rating = self.queue.current().and_then(|t| self.devices.liked.get(&super::rate_id(&t.id)))?;
         Some(word(*rating))
     }
 
@@ -179,7 +184,7 @@ impl Player {
         let current = (!self.queue.items.is_empty()).then_some(self.queue.at);
         let up_next = self.devices.remote.up_next(self.queue.items.iter(), current);
         let track = self.queue.current();
-        let rating = track.and_then(|t| self.devices.liked.get(&t.id).copied()).flatten();
+        let rating = track.and_then(|t| self.devices.liked.get(&super::rate_id(&t.id)).copied()).flatten();
         self.devices.remote.publish(Snapshot {
             id: track.map(|t| t.id.clone()),
             index: current,
@@ -268,7 +273,7 @@ impl Player {
     }
 
     fn remote_rate(&mut self, want: Option<bool>, like: bool) {
-        let Some(id) = self.queue.current().map(|t| t.id.clone()) else { return };
+        let Some(id) = self.queue.current().map(|t| super::rate_id(&t.id)) else { return };
         if !self.backend.signed_in_now() {
             return;
         }

@@ -227,13 +227,17 @@ function show(next) {
   if (!$("lyrics").hidden) follow();
   $("artists").textContent = state.loading ? "Loading…" : track ? track.artists : "";
   $("mini-artists").textContent = state.loading ? "Loading…" : track ? [track.artists, track.album].filter(Boolean).join(" • ") : "";
-  const quality = $("mini-quality");
   const shown = !state.loading && track && state.quality?.text ? state.quality : null;
-  quality.hidden = !shown;
-  if (shown) {
-    quality.textContent = shown.text;
-    quality.title = shown.source ? "From " + shown.source : "From YouTube Music";
-    quality.classList.toggle("lossless", shown.lossless);
+  for (const quality of [$("mini-quality"), $("now-quality")]) {
+    quality.hidden = !shown;
+    if (shown) {
+      quality.textContent = shown.text;
+      quality.title = shown.source ? "From " + shown.source : "From YouTube Music";
+      quality.classList.toggle("lossless", shown.lossless);
+      const other = versions().length > 1;
+      quality.classList.toggle("pick", other);
+      if (other) quality.title += ". Click to change the version.";
+    }
   }
   $("bar-time").textContent = clock(seeking ? Number($("mini-seek").value) : state.position) + " / " + clock(state.duration);
   $("duration").textContent = clock(state.duration);
@@ -1331,20 +1335,9 @@ function drawLocal() {
     return section;
   }));
 }
-async function playLocal(t) {
-  const plain = (s) => s.toLowerCase().replace(/\(.*?\)|\[.*?\]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
-  const artist = plain(t.artist.split(";")[0].replace(/^\./, ""));
-  say("Finding " + t.title + "…");
-  try {
-    const { tracks } = await api("search?q=" + encodeURIComponent(plain(t.title) + " " + artist));
-    // The same title and length by someone else (a tribute band) is another recording.
-    const hit = tracks.find((x) => plain(x.title) === plain(t.title) && plain(x.artists).includes(artist) && Math.abs(x.duration - t.duration) <= 6);
-    if (!hit) return say("YouTube Music does not have this exact recording, so it cannot play from the files yet.", 8000);
-    say("");
-    play(hit.id);
-  } catch (error) {
-    say(error.message, 8000);
-  }
+// A file from My files plays as itself (and the album after it), whether or not YouTube Music has it.
+function playLocal(t) {
+  play("local-" + t.id);
 }
 $("local-q").addEventListener("input", () => localTracks && drawLocal());
 
@@ -1424,12 +1417,65 @@ function barOutput(data) {
   $("bar-output").title = "Audio output: " + now.name;
 }
 api("outputs").then(barOutput, () => {});
-$("bar-output").addEventListener("click", async () => {
+// The versions of the playing song: YouTube Music's, and files of My files with the same
+// title and artist, whatever their length. A file from YouTube plays over only on a click here.
+let swapped = null; // { yt, local }: the YouTube song a file took over, to go back to
+api("local").then((r) => (localTracks ||= r.tracks), () => {});
+function versions() {
+  const t = state.track;
+  if (!t) return [];
+  // In a jam everyone hears YouTube's recording: no other version to pick.
+  if (state.jam?.code) return [];
+  const text = state.quality?.text ? " · " + state.quality.text : "";
+  if (t.id.startsWith("local-")) {
+    const list = [{ id: t.id, label: "My FLAC files" + text, active: true }];
+    if (swapped?.local === t.id) list.push({ id: swapped.yt, label: "YouTube Music", active: false });
+    return list;
+  }
+  // A source (My files) already took this song: it is the version that plays.
+  if (state.quality?.source) return [
+    { id: t.id, label: state.quality.source + text, active: true },
+    { id: t.id, codec: "opus", label: "YouTube Music \u00b7 Opus", active: false },
+    { id: t.id, codec: "aac", label: "YouTube Music \u00b7 AAC", active: false },
+  ];
+  const plain = (s) => s.toLowerCase().replace(/\(.*?\)|\[.*?\]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const artist = plain(t.artists.split(",")[0]);
+  // Which codec plays decides the row ticked; the other is one tap away (Opus falls back to AAC where a song has none).
+  const opus = /opus/i.test(state.quality?.text || "");
+  const list = [
+    { id: t.id, codec: "opus", label: "YouTube Music · Opus" + (opus ? text.replace(/^ · opus/i, "") : ""), active: opus },
+    { id: t.id, codec: "aac", label: "YouTube Music · AAC" + (opus ? "" : text.replace(/^ · aac/i, "")), active: !opus },
+  ];
+  for (const l of localTracks || []) {
+    if (plain(l.title) !== plain(t.title) || !plain(l.artist.replace(/;/g, " ").replace(/(^| )\./g, "$1")).includes(artist)) continue;
+    list.push({ id: "local-" + l.id, yt: t.id, label: "My FLAC files · " + l.quality.replace("-bit/", "-bit · ") + " (" + clock(Number(l.duration)) + ", YouTube " + clock(state.duration) + ")", active: false });
+  }
+  return list;
+}
+for (const badge of [$("mini-quality"), $("now-quality")]) badge.addEventListener("click", (event) => {
+  const list = versions();
+  if (list.length < 2) return;
+  event.stopPropagation();
+  menu("Audio quality", list.map((v) => {
+    const button = node("button", "choice", v.label);
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(v.active));
+    button.addEventListener("click", async () => {
+      $("menu").close();
+      if (v.active) return;
+      const from = state.track.id;
+      if (await send("swap", { id: v.id, position: state.position, codec: v.codec })) swapped = v.yt ? { yt: v.yt, local: v.id } : swapped?.yt === v.id ? null : swapped;
+      else if (from) say("Could not change the version.", 6000);
+    });
+    return button;
+  }));
+});
+for (const button of [$("bar-output"), $("now-output")]) button.addEventListener("click", async () => {
   try {
     const data = await api("outputs");
     barOutput(data);
-    menu("Audio output", data.list.map((o) => {
-      const button = node("button", "choice", o.kind === "local" ? o.name : o.name + " (" + o.kind + ")");
+    const items = data.list.map((o) => {
+      const button = node("button", "choice out", o.kind === "local" ? o.name : o.name + " (" + o.kind + ")");
       button.type = "button";
       button.setAttribute("aria-pressed", String(o.key === data.current));
       button.addEventListener("click", () => {
@@ -1438,7 +1484,42 @@ $("bar-output").addEventListener("click", async () => {
         $("bar-output").title = "Audio output: " + o.name;
       });
       return button;
-    }));
+    });
+    // Bit-perfect: everything that changes the samples off (and the song plays straight to a USB DAC).
+    const neutral = { crossfeed: 0, mono: false, balance: 0, equalizer: false, reverb: 0, normalize: false, speed: 1, pitch: 0 };
+    const exact = Object.entries(neutral).every(([k, v]) => settings[k] === v);
+    const bit = node("button", "choice bit", "");
+    bit.type = "button";
+    bit.setAttribute("role", "switch");
+    bit.setAttribute("aria-checked", String(exact));
+    const text = node("span", "bit-text", "");
+    text.append(node("b", "", "Bit-perfect"), node("small", "", "Crossfeed, equalizer, reverb, speed and normalization off, so the DAC gets the file's own samples. Switch off to get your settings back."));
+    bit.append(text, node("span", "bp-switch", ""));
+    bit.addEventListener("click", async () => {
+      // Stays open: the switch slides at once, and moves back if the Pi says no.
+      const was = bit.getAttribute("aria-checked") === "true";
+      bit.setAttribute("aria-checked", String(!was));
+      bit.disabled = true;
+      let change = neutral;
+      if (was) {
+        let before = {};
+        try { before = JSON.parse(localStorage.getItem("bit-perfect-before") || "{}"); } catch {}
+        change = Object.fromEntries(Object.keys(neutral).filter((k) => k in before).map((k) => [k, before[k]]));
+      } else {
+        localStorage.setItem("bit-perfect-before", JSON.stringify(Object.fromEntries(Object.keys(neutral).map((k) => [k, settings[k]]))));
+      }
+      try {
+        applySettings(await api("settings", change));
+      } catch (error) {
+        bit.setAttribute("aria-checked", String(was));
+        say(error.message, 8000);
+      }
+      bit.disabled = false;
+      bit.focus();
+    });
+    // Only a song from the files can be exact: YouTube's is lossy, so there is nothing to switch.
+    if (state.quality?.lossless) items.push(bit);
+    menu("Audio output", items);
     // Above the player bar, its right edge on the button: the bar stays in view.
     const box = $("bar-output").getBoundingClientRect(), pop = $("menu");
     if (!phone.matches) {
@@ -1451,6 +1532,20 @@ $("bar-output").addEventListener("click", async () => {
 });
 $("output").addEventListener("change", () => outputs({ output: $("output").value }));
 $("speaker-search").addEventListener("change", () => outputs({ search: $("speaker-search").checked }));
+// This Pi as a speaker of the network (Shairport): off by default, the card is the player's.
+async function netSpeaker(change) {
+  const box = $("net-speaker");
+  box.disabled = true;
+  try {
+    box.checked = (await api("speaker", change)).on;
+  } catch (error) {
+    box.checked = change ? !change.on : false;
+    say(error.message, 8000);
+  }
+  box.disabled = false;
+}
+$("net-speaker").addEventListener("change", () => netSpeaker({ on: $("net-speaker").checked }));
+netSpeaker();
 $("remote-on").addEventListener("change", () => outputs({ remote: $("remote-on").checked }));
 $("fm-connect").addEventListener("click", async () => {
   say("Asking Last.fm…");

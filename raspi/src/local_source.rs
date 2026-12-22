@@ -29,8 +29,44 @@ pub fn cover(id: &str) -> Option<(Vec<u8>, &'static str)> {
     Some((picture.into_data(), mime))
 }
 
+/// Where the file of song `id` ("local-12") is, for the direct output (audio/direct.rs).
+pub fn path(id: &str) -> Option<PathBuf> {
+    PATHS.get()?.get(id.strip_prefix("local-")?.parse::<usize>().ok()?).cloned()
+}
+
 pub fn library() -> Value {
     LIBRARY.get().cloned().unwrap_or_else(|| json!({ "tracks": [] }))
+}
+
+/// The songs of the album folder that file `id` ("local-12") is in, as the player's own
+/// tracks (their ids are "local-N", which are never YouTube's), and where `id` is among them.
+/// They hold the file's own length, so the source takes them as the very file.
+pub fn album_of(id: &str) -> Option<(Vec<crate::model::Track>, usize)> {
+    use crate::model::{Link, Thumb, Track};
+    let n: usize = id.strip_prefix("local-")?.parse().ok()?;
+    let (paths, rows) = (PATHS.get()?, LIBRARY.get()?["tracks"].as_array()?);
+    let dir = paths.get(n)?.parent()?;
+    let same: Vec<usize> = (0..paths.len()).filter(|&i| paths[i].parent() == Some(dir)).collect();
+    let at = same.iter().position(|&i| i == n)?;
+    let link = |name: &str| Link { name: name.to_owned(), id: None };
+    let tracks = same
+        .iter()
+        .map(|&i| {
+            let row = &rows[i];
+            let text = |k: &str| row[k].as_str().unwrap_or_default().to_owned();
+            let artists = text("artist").split(';').map(|a| a.trim().trim_start_matches('.').to_owned()).filter(|a| !a.is_empty()).collect::<Vec<_>>();
+            Track {
+                id: format!("local-{i}"),
+                title: text("title"),
+                artists: artists.iter().map(|a| link(a)).collect(),
+                album: Some(link(&text("album"))),
+                duration: text("duration").parse().ok(),
+                thumbs: vec![Thumb { url: format!("local-{i}"), width: 226, height: 226 }],
+                ..Default::default()
+            }
+        })
+        .collect();
+    Some((tracks, at))
 }
 
 struct Track {

@@ -31,6 +31,9 @@ pub mod spectrum;
 pub mod stereo;
 #[path = "../../src/audio/tempo.rs"]
 pub mod tempo;
+// Pi fork: FLAC files of My files straight to a USB DAC (raspi/README.md, "Direct output").
+#[path = "direct.rs"]
+pub mod direct;
 
 pub use improve::Better;
 
@@ -212,9 +215,17 @@ pub struct AudioStatus {
     /// The speed and pitch of the song the app is on. Another song comes with its own
     /// (`AudioHandle::use_speed`); one still fading out keeps the one it had.
     speed: std::sync::Mutex<Arc<tempo::Speed>>,
+    /// Pi fork: which of the equalizer (bit 0), stereo (1) and reverb (2) change the sound: with
+    /// any, a song stays off the direct output.
+    effects: AtomicU8,
 }
 
 impl AudioStatus {
+    /// Pi fork: see `effects`.
+    fn effect(&self, bit: u8, on: bool) {
+        if on { self.effects.fetch_or(1 << bit, Ordering::Relaxed) } else { self.effects.fetch_and(!(1 << bit), Ordering::Relaxed) };
+    }
+
     /// Not connecting to the speakers, nor playing on them, any more: the menu says neither.
     /// Why they failed, if they did, still holds.
     fn remote_gone(&self) {
@@ -826,17 +837,20 @@ impl AudioHandle {
     /// (ms), for a song fading in with another equalizer; 0 is as quick as goes unheard.
     pub fn set_eq(&self, on: bool, gains: &eq::Gains, no_clip: bool, over: u32) {
         self.status.eq.set_over(on, gains, no_clip, over);
+        self.status.effect(0, on && gains.iter().any(|g| *g != 0.0));
     }
 
     /// Takes effect at once, gliding there.
     pub fn set_stereo(&self, s: stereo::Settings) {
         self.status.stereo.set(s);
+        self.status.effect(1, s != stereo::Settings::default());
     }
 
     /// The reverb's amount, 0 (off) to 100, and its room. Takes effect at once, gliding
     /// there over `over` ms (see `set_eq`).
     pub fn set_reverb(&self, amount: u8, room: reverb::RoomSize, over: u32, anew: bool) {
         self.status.reverb.set_over(amount, room, over, anew);
+        self.status.effect(2, amount > 0);
     }
 
     /// The app went on to another song, with `speed` for its own.
@@ -1236,6 +1250,14 @@ fn rate_ranges(device: &rodio::cpal::Device) -> Vec<(u32, u32)> {
     device.supported_output_configs().map(|r| r.map(|c| (c.min_sample_rate(), c.max_sample_rate())).collect()).unwrap_or_default()
 }
 
+/// Pi fork: the highest rate the card is opened at (`AERI_MAX_RATE`, default 96000).
+#[cfg(not(feature = "gui"))]
+fn max_output_rate(destination: &Destination) -> u32 {
+    let cap = std::env::var("AERI_MAX_RATE").ok().and_then(|v| v.parse().ok()).filter(|&r| r >= 8_000).unwrap_or(96_000);
+    // The built-in jack is 16-bit PWM: more than 48 kHz buys nothing there.
+    if card(destination).is_some_and(|c| c.contains("CARD=Headphones")) { cap.min(48_000) } else { cap }
+}
+
 /// The level volume normalization brings songs to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Normalize {
@@ -1440,7 +1462,7 @@ impl Output {
     /// Pi fork: a USB sound card opened direct (`hw:`) stays open while nothing plays, streaming
     /// silence. Closed, many DACs hiss or hum through the speakers; open, they are quiet.
     fn keeps_open(&self) -> bool {
-        card(&self.destination).is_some_and(|c| c.starts_with("alsa:hw:") && !c.contains("CARD=Headphones") && !c.contains("vc4hdmi"))
+        !RELEASED.load(Ordering::Relaxed) && card(&self.destination).is_some_and(|c| c.starts_with("alsa:hw:") && !c.contains("CARD=Headphones") && !c.contains("vc4hdmi"))
     }
 
     /// Whether the speakers in use pause themselves: see `destination::Stream::pauses`.
@@ -1546,6 +1568,9 @@ impl Output {
     /// Opens the picked device, or the default one. False if there's none to open.
     fn open(&mut self, tx: Sender<AudioCmd>, status: &AudioStatus) -> bool {
         self.checked = Instant::now();
+        if RELEASED.load(Ordering::Relaxed) {
+            return false;
+        }
         // Connecting to speakers takes a while (seconds, for an AirPlay 2 one's clock), so
         // it goes on elsewhere and comes back as `AudioCmd::Connected`. Failing, the sound
         // card stands in, as for one unplugged.
@@ -2148,6 +2173,9 @@ const DEVICE_CHECK: Duration = Duration::from_secs(1);
 
 /// How long nothing plays before the output device is let go. An open stream counts as
 /// audio playing to the OS (on Windows it keeps the computer from sleeping), even paused.
+/// Pi fork: the sound card is the network speaker's (Shairport) for now: not opened, not kept open.
+pub static RELEASED: AtomicBool = AtomicBool::new(false);
+
 const IDLE_CLOSE: Duration = Duration::from_secs(30);
 
 pub fn spawn(volume: f32, log_volume: bool, device: Destination, events: Sender<AudioEvent>, wake: impl Fn() + Send + 'static) -> AudioHandle {
@@ -2284,6 +2312,14 @@ fn run(
     let mut leaving: Vec<(Player, Arc<Shared>)> = Vec::new();
     // The song and position last counted toward `listened_us`.
     let mut listened_at: Option<(u64, Duration)> = None;
+    // Pi fork: the song playing straight to the USB DAC (direct.rs), in place of `player`.
+    let mut direct: Option<direct::Direct> = None;
+    // Pi fork: the card back to the engine after the direct output, streaming silence (`keeps_open`).
+    let reopen = |output: &mut Output, status: &AudioStatus| {
+        if output.keeps_open() && !output.is_open() {
+            output.open(tx.clone(), status);
+        }
+    };
     loop {
         // Poll while playing so the position stays fresh and the end is noticed; idle otherwise,
         // waking to let go of the device.
@@ -2313,6 +2349,53 @@ fn run(
                     p.end(&mut leaving);
                     status.previewing.store(false, Ordering::Relaxed);
                 }
+                // Pi fork: a FLAC file of My files plays straight to a USB DAC (direct.rs), when
+                // nothing changes its sound; else, or if that fails, as usual.
+                direct = None;
+                if let Some(path) = direct::take(generation).filter(|_| {
+                    output.keeps_open() && output.remote.is_none() && output.connecting.is_none() && its_speed.get() == 1.0 && its_speed.pitch() == 1.0 && status.effects.load(Ordering::Relaxed) == 0 && norm_gain(&status, Some(&s)) == 1.0
+                }) {
+                    let device = card(&output.destination).unwrap_or_default().trim_start_matches("alsa:").to_owned();
+                    clear_queued(&mut queued, &mut prepare_sent, true);
+                    clear(&mut player, &output);
+                    fading.clear();
+                    output.close();
+                    let gain = bar_gain(&status, &output, f32::from_bits(status.volume.load(Ordering::Relaxed))) * sleep_vol;
+                    match direct::start(&path, &device, at, gain) {
+                        Ok(d) => {
+                            log::info!("audio: direct output for generation {generation}, from {at:?}");
+                            (pause_at, held, rewind, improving, listened_at) = (None, false, None, None, None);
+                            status.hushed.store(false, Ordering::Relaxed);
+                            if let Some(ms) = d.duration.map(|l| l.as_millis() as u64) {
+                                status.duration_ms.store(ms, Ordering::Relaxed);
+                                status.stream_ms.store(ms, Ordering::Relaxed);
+                            }
+                            length = status.duration();
+                            show_norm(&status, Some(&s));
+                            status.publish_info(generation, &s, d.rate);
+                            // The file's read from disk: the copy coming over HTTP isn't needed.
+                            drop(decoder);
+                            s.cancel();
+                            if let Some(old) = shared.replace(s.clone())
+                                && !Arc::ptr_eq(&old, &s)
+                            {
+                                old.cancel();
+                            }
+                            current = generation;
+                            direct = Some(d);
+                            idle_since = None;
+                            status.mark_listen(generation);
+                            status.fade_in_ms.store(0, Ordering::Relaxed);
+                            status.set_position(at.as_millis() as u64);
+                            status.started_gen.store(generation, Ordering::Release);
+                            status.playing.store(true, Ordering::Relaxed);
+                            let _ = events.send(AudioEvent::Started { generation });
+                            wake();
+                            continue;
+                        }
+                        Err(e) => log::warn!("audio: direct output for {} failed ({e:#}), playing it the usual way", path.display()),
+                    }
+                }
                 // Starting up again after being let go is the listener's doing, not the next
                 // song coming along: a speaker that failed gets another go.
                 if !output.is_open() {
@@ -2327,7 +2410,9 @@ fn run(
                 #[cfg(not(feature = "gui"))]
                 if fading.iter().all(|f| f.player.empty())
                     && leaving.is_empty()
-                    && let Some(rate) = std::num::NonZero::new(rodio::Source::sample_rate(&decoder).get())
+                    // The Pi 2B+ can't feed 176.4/192 kHz fast enough (the card goes silent, with
+                    // underruns): above `AERI_MAX_RATE` (96000) the song is resampled down to it.
+                    && let Some(rate) = std::num::NonZero::new(rodio::Source::sample_rate(&decoder).get().min(max_output_rate(&output.destination)))
                     && output.retune(rate, tx.clone(), &status) == Some(false)
                 {
                     let _ = events.send(AudioEvent::Error(crate::tr!("audio-no-device").to_owned()));
@@ -2592,6 +2677,32 @@ fn run(
                     wake();
                 }
             }
+            // Pi fork: the direct output's song (direct.rs).
+            Ok(AudioCmd::Pause) if direct.is_some() => {
+                direct.as_ref().inspect(|d| d.pause(true));
+                status.playing.store(false, Ordering::Relaxed);
+                wake();
+            }
+            Ok(AudioCmd::Resume) if direct.is_some() => {
+                direct.as_ref().inspect(|d| d.pause(false));
+                status.playing.store(true, Ordering::Relaxed);
+                wake();
+            }
+            Ok(AudioCmd::Stop | AudioCmd::Handoff) if direct.is_some() => {
+                direct = None;
+                reopen(&mut output, &status);
+                current = 0;
+                if let Some(old) = shared.take() {
+                    old.cancel();
+                }
+                status.playing.store(false, Ordering::Relaxed);
+                status.set_position(0);
+            }
+            Ok(AudioCmd::Seek(pos) | AudioCmd::SeekLive { pos, .. }) if direct.is_some() => {
+                direct.as_ref().inspect(|d| d.seek(pos));
+                status.set_position(pos.as_millis() as u64);
+                wake();
+            }
             // Paused by the listener (or the sleep timer) during a preview: it stays paused after.
             Ok(AudioCmd::Pause) if preview.as_ref().is_some_and(|p| p.paused_song) => {
                 if let Some(p) = &mut preview {
@@ -2826,7 +2937,7 @@ fn run(
                 if !output.is_open() {
                     output.remote_retry = true;
                 }
-                if !output.is_open() && output.open(tx.clone(), &status) {
+                if !output.is_open() && direct.is_none() && output.open(tx.clone(), &status) {
                     idle_since = idle_since.map(|_| Instant::now());
                 }
             }
@@ -2866,6 +2977,21 @@ fn run(
             }
             Ok(AudioCmd::SetDestination(to)) => {
                 log::info!("audio: playing on {to:?}");
+                // Pi fork: the direct output's song goes on from where it is on the new output,
+                // opened again by the app (as for a stream that broke off).
+                if to != output.destination
+                    && let Some(d) = direct.take()
+                {
+                    let at = d.position();
+                    drop(d);
+                    let _ = events.send(AudioEvent::Interrupted { generation: current, at, failure: stream::DownloadFailure { reason: "output changed".to_owned(), offer_backup: false } });
+                    current = 0;
+                    if let Some(old) = shared.take() {
+                        old.cancel();
+                    }
+                    status.playing.store(false, Ordering::Relaxed);
+                    wake();
+                }
                 if to.is_remote() {
                     destination::discover();
                 }
@@ -2918,6 +3044,7 @@ fn run(
                 }
                 let v = bar_gain(&status, &output, v) * sleep_vol;
                 player.set_volume(v);
+                direct.as_ref().inspect(|d| d.set_gain(v));
                 norm.store(norm_gain(&status, shared.as_deref()).to_bits(), Ordering::Relaxed);
                 // The level may be what changed.
                 if shared.is_some() {
@@ -2995,6 +3122,7 @@ fn run(
             sleep_vol = next;
             let v = bar_gain(&status, &output, f32::from_bits(status.volume.load(Ordering::Relaxed))) * sleep_vol;
             player.set_volume(v);
+            direct.as_ref().inspect(|d| d.set_gain(v));
             for f in &fading {
                 f.player.set_volume(v);
             }
@@ -3009,6 +3137,7 @@ fn run(
             && !player.is_paused()
             && output.checked.elapsed() >= DEVICE_CHECK
             && !output.lost.load(Ordering::Relaxed)
+            && direct.is_none()
             && (!output.is_open() || output.default_changed())
         {
             output.open(tx.clone(), &status);
@@ -3043,8 +3172,15 @@ fn run(
             // The slider may have just become the speaker's own level.
             wake();
         }
+        // Pi fork: the card handed to the network speaker (Shairport): let go of it now.
+        if RELEASED.load(Ordering::Relaxed) && current == 0 && direct.is_none() && output.is_open() {
+            log::info!("audio: the output device goes to the network speaker");
+            output.close();
+            output.device = None;
+            status.remote_gone();
+        }
         // Let go of the device once nothing has played for a while; playing opens it again.
-        if ((current != 0 || !fading.is_empty()) && !player.is_paused()) || preview.is_some() || !leaving.is_empty() {
+        if ((current != 0 || !fading.is_empty()) && (direct.is_some() || !player.is_paused())) || preview.is_some() || !leaving.is_empty() {
             idle_since = None;
         } else if idle_since.get_or_insert_with(Instant::now).elapsed() >= IDLE_CLOSE && output.is_open() && !output.keeps_open() {
             log::info!("audio: nothing playing, letting go of the output device");
@@ -3063,7 +3199,7 @@ fn run(
             }
         }
         // A better stream goes with the song it's for.
-        improving.take_if(|i| i.generation() != current);
+        improving.take_if(|i| i.generation() != current || direct.is_some());
         improve_in = None;
         if let Some(i) = &mut improving {
             fading.retain(|f| !f.player.empty());
@@ -3099,7 +3235,30 @@ fn run(
                 }
             }
         }
-        if current != 0 {
+        if let Some(d) = &direct {
+            // Pi fork: the direct output's song (direct.rs): where it is, and its end. Failing, it
+            // opens again where it was, through the usual engine.
+            let pos = d.position();
+            status.count_listened(current, pos, &mut listened_at);
+            status.set_position(pos.as_millis() as u64);
+            let failed = d.failed();
+            if d.done() || failed.is_some() {
+                direct = None;
+                let event = match failed {
+                    Some(reason) => {
+                        direct::refuse(current);
+                        AudioEvent::Interrupted { generation: current, at: pos, failure: stream::DownloadFailure { reason, offer_backup: false } }
+                    }
+                    None => AudioEvent::Finished { generation: current },
+                };
+                let _ = events.send(event);
+                reopen(&mut output, &status);
+                current = 0;
+                shared = None;
+                status.playing.store(false, Ordering::Relaxed);
+                wake();
+            }
+        } else if current != 0 {
             let pos = song_pos(&song_ms);
             status.count_listened(current, pos, &mut listened_at);
             let published = if status.cast_clock.load(Ordering::Relaxed) {

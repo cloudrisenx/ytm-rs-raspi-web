@@ -1,7 +1,7 @@
 //! The player behind the web dashboard: the queue, the requests and the jam.
 
 mod play_queue;
-mod local_source;
+pub(crate) mod local_source;
 mod web_api;
 mod web_auth;
 mod web_browser;
@@ -459,6 +459,7 @@ impl Player {
         let Some(response) = self.social_resp(response) else { return };
         match response {
             Resp::Search(found) => {
+                self.match_local_found(&found);
                 let all = Waiting::Search(found.query.clone(), "all".to_owned());
                 if self.waiting.iter().any(|(w, ..)| *w == all) {
                     for track in &found.tracks {
@@ -582,6 +583,10 @@ impl Player {
                     crate::ytm::SongRating::Indifferent => None,
                 });
                 self.dirty = true;
+            }
+            // Right after a restart the first ask often fails (sign-in not settled): try again, three times at most.
+            Resp::SongRating { video_id, round, rating: None } if round < 3 && self.queue.current().is_some_and(|t| t.id == video_id) => {
+                self.backend.request(Req::SongRating { video_id, round: round + 1 });
             }
             Resp::Liked { video_id, .. } => self.rated(video_id, true),
             Resp::LikedMany { failed, .. } => {
@@ -866,6 +871,9 @@ impl Player {
             let frame = self.browser.shared.lock().unwrap_or_else(|e| e.into_inner()).frame.clone();
             return web_auth::send(request, 200, "image/jpeg", frame, "no-store");
         }
+        if get && path == "/api/speaker" {
+            return reply(request, 200, &speaker_state());
+        }
         if get && path == "/api/outputs" {
             return reply(request, 200, &self.outputs());
         }
@@ -931,6 +939,12 @@ impl Player {
             return self.wait(Waiting::Playlist(self.loads), request, Req::Playlist { id, load: self.loads, stream: true });
         }
         if get && let Some(id) = path.strip_prefix("/api/cover/") {
+            if let Some(file) = id.strip_prefix("local-") {
+                return match local_source::cover(file) {
+                    Some((bytes, mime)) => web_auth::send(request, 200, mime, bytes, "private, max-age=86400"),
+                    None => web_auth::send(request, 404, "text/plain", b"No cover".to_vec(), "no-store"),
+                };
+            }
             let listed = self.known.get(id).and_then(|t| model::pick(&t.thumbs, 226)).or_else(|| self.art.get(id).map(String::as_str));
             // An artist's banner is wide and drawn large; everything else is a small square.
             let Some(url) = listed.map(|u| if id.starts_with("banner-") { model::sized_for(u, 1080, true) } else { model::sized(u, 226) }) else {
@@ -1006,8 +1020,31 @@ impl Player {
                     Err(error) => reply(request, 404, &json!({ "error": error })),
                 };
             }
+            "/api/speaker" => {
+                let on = body["on"] == true;
+                if on {
+                    self.pause();
+                    self.audio.send(AudioCmd::Stop);
+                    crate::audio::RELEASED.store(true, Ordering::Relaxed);
+                }
+                if let Err(error) = speaker_set(on, self.outputs()["current"].as_str().unwrap_or_default()) {
+                    crate::audio::RELEASED.store(false, Ordering::Relaxed);
+                    return reply(request, 500, &json!({ "error": error }));
+                }
+                if !on {
+                    crate::audio::RELEASED.store(false, Ordering::Relaxed);
+                }
+                return reply(request, 200, &speaker_state());
+            }
+            "/api/play" | "/api/resume" | "/api/next" | "/api/prev" | "/api/swap" if crate::audio::RELEASED.load(Ordering::Relaxed) => {
+                return reply(request, 409, &json!({ "error": "This Pi is a network speaker now. Turn that off in Settings > Sound to play here." }));
+            }
             "/api/outputs" => {
                 self.outputs_post(&body);
+                // The speaker follows the output picked here: it starts again on the new one.
+                if crate::audio::RELEASED.load(Ordering::Relaxed) && body.get("output").is_some() {
+                    let _ = speaker_set(true, self.outputs()["current"].as_str().unwrap_or_default());
+                }
                 return reply(request, 200, &self.outputs());
             }
             "/api/lastfm" => {
@@ -1090,6 +1127,9 @@ impl Player {
                 if !self.backend.signed_in_now() {
                     return reply(request, 403, &json!({ "error": "Sign in first." }));
                 }
+                // A file of My files is liked as the YouTube song it was matched to.
+                let id = rate_id(id);
+                let id = id.as_str();
                 let Some(track) = self.known.get(id).cloned() else {
                     return reply(request, 404, &json!({ "error": "Search for the song again." }));
                 };
@@ -1185,8 +1225,18 @@ impl Player {
                     return;
                 }
             }
+            "/api/play" if self.jam.open() && id.starts_with("local-") => {
+                return reply(request, 409, &json!({ "error": "In a jam everyone hears YouTube's recording, so a file from My files can't play." }));
+            }
+            "/api/swap" if self.jam.open() => {
+                return reply(request, 409, &json!({ "error": "In a jam everyone hears the same YouTube recording." }));
+            }
             "/api/play" => {
-                if let Some(index) = body["index"].as_u64() {
+                if let Some((album, at)) = local_source::album_of(id) {
+                    // A file from My files plays as itself, and the album after it.
+                    self.queue.items = album;
+                    self.queue.jump(at);
+                } else if let Some(index) = body["index"].as_u64() {
                     if !self.queue.jump(index as usize) {
                         return reply(request, 400, &json!({ "error": "That isn't in the queue." }));
                     }
@@ -1200,6 +1250,28 @@ impl Player {
                 }
                 self.radio = None;
                 self.start_anew();
+            }
+            // The playing song as another version of it (a file from My files, or YouTube's),
+            // from where it is: the queue stays as it is.
+            "/api/swap" => {
+                let track = match local_source::album_of(id) {
+                    Some((mut album, at)) => Some(album.swap_remove(at)),
+                    None => self.known.get(id).cloned(),
+                };
+                let (Some(track), at) = (track, self.queue.at) else {
+                    return reply(request, 404, &json!({ "error": "Search for the song again." }));
+                };
+                if self.queue.items.len() <= at {
+                    return reply(request, 400, &json!({ "error": "Nothing is playing." }));
+                }
+                self.remember(&track);
+                if let Some(codec) = body["codec"].as_str() {
+                    crate::backend::force_codec(&track.id, codec == "opus");
+                }
+                self.queue.items[at] = track;
+                self.radio = None;
+                self.reopened = false;
+                self.start(Duration::from_secs_f64(body["position"].as_f64().unwrap_or(0.0).max(0.0)));
             }
             "/api/queue" => {
                 let Some(track) = self.known.get(id) else {
@@ -1379,5 +1451,103 @@ pub fn main() -> anyhow::Result<()> {
         player.scrobble();
         player.save();
         player.drop_old_requests();
+    }
+}
+
+/// Pi fork: whether Shairport (AirPlay receiver) runs, i.e. this Pi is a network speaker.
+fn speaker_state() -> serde_json::Value {
+    json!({ "on": speaker_running() })
+}
+
+fn speaker_running() -> bool {
+    std::process::Command::new("pgrep").args(["-f", "shairport-sync -c"]).output().is_ok_and(|o| o.status.success())
+}
+
+/// Starts or stops Shairport as this user (no sudo), on the output picked in the dashboard, which
+/// is written to its own config file. Started again, it moves to the new output.
+fn speaker_set(on: bool, output: &str) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let _ = Command::new("pkill").args(["-f", "shairport-sync -c"]).status();
+    if !on {
+        return Ok(());
+    }
+    // The audio thread lets go of the card within a poll or two.
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    // AirPlay is 16-bit 44.1 kHz: ALSA's plug layer converts where a card can't take that itself.
+    let device = match output.strip_prefix("alsa:") {
+        Some(card) => match card.strip_prefix("hw:") {
+            Some(rest) => format!("plughw:{rest}"),
+            None => card.to_owned(),
+        },
+        None => "default".to_owned(),
+    };
+    let home = std::env::var("HOME").map_err(|_| "No home folder.".to_owned())?;
+    let conf = format!("{home}/.config/aeri-shairport.conf");
+    let text = format!("general = {{ name = \"Raspi\"; }};\nalsa = {{ output_device = \"{device}\"; }};\n");
+    std::fs::create_dir_all(format!("{home}/.config")).and_then(|()| std::fs::write(&conf, text)).map_err(|e| format!("Could not write the speaker's settings: {e}"))?;
+    let mut child = Command::new("shairport-sync").args(["-c", &conf]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("Could not start shairport-sync: {e}"))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    if speaker_running() { Ok(()) } else { Err("shairport-sync stopped at once (is the output free?).".into()) }
+}
+
+/// Pi fork: a file of My files (`local-N`) and the YouTube song it was matched to, for its like.
+static YT_OF: std::sync::LazyLock<std::sync::Mutex<HashMap<String, String>>> = std::sync::LazyLock::new(Default::default);
+/// The searches made to match a file: the query asked, and the file (id, title, first artist, length).
+static MATCHING: std::sync::LazyLock<std::sync::Mutex<HashMap<String, (String, String, String, Option<u32>)>>> = std::sync::LazyLock::new(Default::default);
+/// The files already matched, or tried: each is searched for once.
+static TRIED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+
+/// The id a song is liked under: its own, or for a file of My files the YouTube song matched to it.
+pub(super) fn rate_id(id: &str) -> String {
+    YT_OF.lock().unwrap().get(id).cloned().unwrap_or_else(|| id.to_owned())
+}
+
+/// Letters and digits only, lower case, without anything in brackets: "Cincin (Remastered)" is "cincin".
+fn plain(s: &str) -> String {
+    let (mut out, mut depth) = (String::new(), 0u32);
+    for c in s.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            c if depth == 0 && c.is_alphanumeric() => out.extend(c.to_lowercase()),
+            _ => {}
+        }
+    }
+    out
+}
+
+impl Player {
+    /// Asks YouTube Music once for the song a file of My files is (title, artist), to like it there.
+    pub(super) fn match_local(&mut self, track: &Track) {
+        if !self.backend.signed_in_now() || !TRIED.lock().unwrap().insert(track.id.clone()) {
+            return;
+        }
+        let artist = track.artists.first().map(|a| a.name.clone()).unwrap_or_default();
+        let query = format!("{} {}", track.title, artist);
+        MATCHING.lock().unwrap().insert(query.clone(), (track.id.clone(), track.title.clone(), artist, track.duration));
+        self.backend.request(Req::Search(query));
+    }
+
+    /// The answer to `match_local`: the first song of the same title, by that artist, about as long.
+    fn match_local_found(&mut self, found: &crate::backend::SearchResults) {
+        let Some((local, title, artist, length)) = MATCHING.lock().unwrap().remove(&found.query) else { return };
+        let (title, artist) = (plain(&title), plain(&artist));
+        let hit = found.tracks.iter().find(|t| {
+            plain(&t.title) == title
+                && !title.is_empty()
+                && t.artists.iter().any(|a| plain(&a.name).contains(&artist) || artist.contains(&plain(&a.name)))
+                && match (t.duration, length) {
+                    (Some(a), Some(b)) => a.abs_diff(b) <= 6,
+                    _ => true,
+                }
+        });
+        if let Some(hit) = hit.cloned() {
+            log::info!("{local} is liked as the YouTube song {}", hit.id);
+            self.remember(&hit);
+            YT_OF.lock().unwrap().insert(local, hit.id);
+        }
     }
 }
