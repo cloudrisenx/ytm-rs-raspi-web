@@ -255,7 +255,7 @@ impl Player {
         self.playback.staged = Some(Staged { after, generation, id: track.id.clone(), want_song, song: None });
         let fallback_duration_ms = track.duration.map_or(0, |d| u64::from(d) * 1000);
         let ask = self.asked(&track);
-        self.backend.request(Req::StageNext { video_id: track.id.clone(), after, generation, song_of: want_song.then_some(track), fallback_duration_ms, ask });
+        self.backend.request(Req::StageNext { video_id: track.id.clone(), after, generation, song_of: want_song.then_some(track), fallback_duration_ms, ask, speed: self.audio.status.speed_arc() });
     }
 
     fn clear_staged(&mut self) {

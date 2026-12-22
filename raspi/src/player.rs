@@ -199,14 +199,16 @@ impl Player {
         use audio::{eq, reverb::RoomSize, stereo};
         let s = &self.settings;
         let gains = s.eq.map(|g| g.clamp(-eq::MAX_DB, eq::MAX_DB));
-        self.audio.set_eq(s.equalizer, &gains, s.no_clip);
+        self.audio.set_eq(s.equalizer, &gains, s.no_clip, 0);
         self.audio.set_normalize(if s.normalize { audio::Normalize::Normal } else { audio::Normalize::Off });
         let crossfeed = stereo::Crossfeed::ALL[usize::from(s.crossfeed).min(stereo::Crossfeed::ALL.len() - 1)];
         self.audio.set_stereo(stereo::Settings { crossfeed, mono: s.mono, balance: s.balance.clamp(-100, 100) });
-        self.audio.set_reverb(s.reverb.min(100), RoomSize::ALL[usize::from(s.room).min(RoomSize::ALL.len() - 1)]);
-        self.audio.set_speed(s.speed.clamp(0.5, 2.0));
-        self.audio.set_keep_pitch(s.keep_pitch);
-        self.audio.set_pitch(s.pitch.clamp(-12, 12));
+        self.audio.set_reverb(s.reverb.min(100), RoomSize::ALL[usize::from(s.room).min(RoomSize::ALL.len() - 1)], 0, false);
+        // One speed for every song (ytm-rs 0.5.1 keeps one per song): the playing song's, which the next shares.
+        let speed = self.audio.status.speed_arc();
+        speed.set(s.speed.clamp(0.5, 2.0));
+        speed.set_keep_pitch(s.keep_pitch);
+        speed.set_pitch(s.pitch.clamp(-12, 12));
         self.audio.set_skip_silence(s.skip_silence);
         self.audio.set_pause_fade(s.pause_fade);
     }

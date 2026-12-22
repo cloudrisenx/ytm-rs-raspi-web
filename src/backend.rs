@@ -157,8 +157,9 @@ pub enum Req {
     /// Resolve and download a track ahead of time so skipping to it is instant.
     /// `restored`: it's last session's song, paused there at this position: Play starts it.
     Prefetch { video_id: String, song_of: Option<Track>, ask: Option<crate::sources::Song>, restored: Option<std::time::Duration> },
-    /// Open and queue the next track's decoder ahead of the current song's end for gapless playback.
-    StageNext { video_id: String, after: u64, generation: u64, song_of: Option<Track>, fallback_duration_ms: u64, ask: Option<crate::sources::Song> },
+    /// Open and queue the next track's decoder ahead of the current song's end for gapless playback,
+    /// to play at `speed`.
+    StageNext { video_id: String, after: u64, generation: u64, song_of: Option<Track>, fallback_duration_ms: u64, ask: Option<crate::sources::Song>, speed: Arc<crate::audio::tempo::Speed> },
     /// A staged gapless track began playing: promote its buffer to `current` and report the play.
     GaplessStarted { video_id: String, generation: u64 },
     Like { video_id: String, like: bool },
@@ -675,8 +676,8 @@ pub enum Resp {
     /// Unison alone: each source's credit.
     UnisonCredit { video_id: String, credits: Vec<(lyrics::Provider, lyrics::UnisonCredit)> },
     Segments { video_id: String, segments: Vec<crate::sponsorblock::Segment> },
-    /// `Ok(None)`: YouTube has no graph for it. `Err`: the lookup failed (offline, say).
-    Heatmap { video_id: String, heatmap: Result<Option<crate::heatmap::Heatmap>, String> },
+    /// The video's replay graph and like count. `Err`: the lookup failed (offline, say).
+    Heatmap { video_id: String, info: Result<crate::heatmap::WatchInfo, String> },
     /// `None`: none was found.
     ArtistPicture { id: String, pic: Option<crate::discord::Badge> },
     /// Romanization/translation for one source's lines, arriving after them.
@@ -1402,6 +1403,9 @@ pub struct Backend {
     /// Songs written to it this session, to trim it every so often.
     audio_cache_writes: Arc<std::sync::atomic::AtomicUsize>,
     backup_stream: Arc<std::sync::atomic::AtomicBool>,
+    /// Settings › Account › My account has YouTube Music Premium: the account counts as
+    /// Premium whatever the check says (`is_premium`).
+    music_premium: Arc<std::sync::atomic::AtomicBool>,
     /// Explicit songs are hidden: a music video's song version has to be clean.
     clean: Arc<std::sync::atomic::AtomicBool>,
     /// The visionOS player's file URLs were refused past 1 MiB this session (YouTube
@@ -1413,6 +1417,11 @@ pub struct Backend {
     lookups: Lookups,
     /// Videos that came with the audio's yt-dlp runs.
     listed: Arc<ListedVideos>,
+    /// The audio's yt-dlp runs under way, and their answers of late (#1220).
+    ytdlp_runs: Arc<YtDlpRuns<ResolvedStream>>,
+    /// The song the latest prefetch was asked for, and the play asked for it since: how
+    /// long a prefetch waits for yt-dlp's run (`prefetch`).
+    prefetch_for: Arc<std::sync::Mutex<PrefetchFor>>,
     /// Song versions of music videos looked up this session (`None`: there's none), by
     /// video and whether the account has Premium (which gets YouTube's own pairs). One
     /// cell each, so a prefetch and the play of the same video share a lookup.
@@ -1448,7 +1457,7 @@ impl Backend {
         {
             log::warn!("proxy relay: {e:#}");
         }
-        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), staged: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), audio_cache: Default::default(), audio_cache_writes: Default::default(), backup_stream: Default::default(), clean: Default::default(), visionos_hls: Default::default(), refusals: Default::default(), lookups: Default::default(), listed: Default::default(), songs: Default::default(), batch: Default::default(), new_playlists: Default::default() };
+        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), staged: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), audio_cache: Default::default(), audio_cache_writes: Default::default(), backup_stream: Default::default(), music_premium: Default::default(), clean: Default::default(), visionos_hls: Default::default(), refusals: Default::default(), lookups: Default::default(), listed: Default::default(), ytdlp_runs: Default::default(), prefetch_for: Default::default(), songs: Default::default(), batch: Default::default(), new_playlists: Default::default() };
         backend.keep_signed_in();
         Ok(backend)
     }
@@ -1986,8 +1995,8 @@ impl Backend {
                     Resp::Segments { video_id, segments }
                 }
                 Req::Heatmap { video_id } => {
-                    let heatmap = crate::heatmap::fetch(&self.http(), &video_id).await.map_err(|e| format!("{e:#}"));
-                    Resp::Heatmap { video_id, heatmap }
+                    let info = crate::heatmap::fetch(&self.http(), &video_id).await.map_err(|e| format!("{e:#}"));
+                    Resp::Heatmap { video_id, info }
                 }
                 Req::HookPreview { track, seq } => {
                     self.hook_preview(track, seq).await;
@@ -2166,8 +2175,8 @@ impl Backend {
                     self.prefetch(video_id, song_of, ask, restored).await?;
                     return Ok(None);
                 }
-                Req::StageNext { video_id, after, generation, song_of, fallback_duration_ms, ask } => {
-                    self.stage_next(&video_id, after, generation, song_of.as_ref(), ask, fallback_duration_ms).await?;
+                Req::StageNext { video_id, after, generation, song_of, fallback_duration_ms, ask, speed } => {
+                    self.stage_next(&video_id, after, generation, song_of.as_ref(), ask, fallback_duration_ms, speed).await?;
                     return Ok(None);
                 }
                 Req::GaplessStarted { video_id, generation } => {
@@ -2589,6 +2598,8 @@ impl Backend {
         // does a later prefetch (the queue changed: another song is next now).
         static LATEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let ticket = LATEST.fetch_add(1, Ordering::Relaxed) + 1;
+        *self.prefetch_for.lock().unwrap() = PrefetchFor { listed: video_id.clone(), played: None };
+        let listed = video_id.clone();
         // Taken before anything is waited for: a jam, a quality change or another account
         // or channel meanwhile makes what's opened stale.
         let asked = self.asked_as();
@@ -2628,7 +2639,24 @@ impl Backend {
         // first: it gets the whole bandwidth. Not that a source's file waits for that: only
         // its start is fetched, and it's there for the play if that comes sooner.
         let playing = self.current.lock().unwrap().as_ref().map(|(_, s)| s.clone());
-        let found = self.find_stream(&video_id, ask.map(|song| Ask { song, turn: SourceTurn::Next, held: Held::default() }), &moot).await;
+        // yt-dlp's run, seconds long, is waited for while it's still the song to follow
+        // (#1220): another song starting, or this one asked for again, doesn't stop it, and
+        // its answer is kept for the prefetch asked then, or the play. Until the song's own
+        // play is asked: that waits for the run from then on, and a skip past it ends it.
+        // (The user's sources are asked for as long as before: `moot`.)
+        let want = {
+            let (this, from, song, of) = (self.clone(), (asked.epoch, asked.settings), video_id.clone(), listed.clone());
+            let that = self.clone();
+            YtDlpWant {
+                unwanted: Arc::new(move || {
+                    let now = this.asked_as();
+                    let wanted = this.prefetch_for.lock().unwrap().wants(&of);
+                    (now.epoch, now.settings) != from || !wanted || this.prefetched.lock().unwrap().as_ref().is_some_and(|(id, _)| *id == song)
+                }),
+                handing_off: Arc::new(move || that.prefetch_for.lock().unwrap().handing_off(&listed, that.audio.status.wanted_gen.load(Ordering::Relaxed))),
+            }
+        };
+        let found = PREFETCH_WANT.scope(want, self.find_stream(&video_id, ask.map(|song| Ask { song, turn: SourceTurn::Next, held: Held::default() }), &moot)).await;
         if !matches!(found, Ok(Found::Own(_)))
             && let Some(s) = playing
         {
@@ -2682,6 +2710,7 @@ impl Backend {
     /// account (Premium's, say), and stops. It's fetched again when due.
     fn account_changed(&self) {
         drop_prefetch(&self.prefetched);
+        self.ytdlp_runs.clear();
     }
 
     /// Whether `video_id` plays from a file on this computer: a saved download, or a copy
@@ -2708,7 +2737,7 @@ impl Backend {
             });
             let heat = tokio::spawn({
                 let (http, id) = (self.http(), track.id.clone());
-                async move { crate::heatmap::fetch(&http, &id).await.ok().flatten() }
+                async move { crate::heatmap::fetch(&http, &id).await.ok().and_then(|w| w.heatmap) }
             });
             let (lyrics, heat) = tokio::join!(tokio::time::timeout(LOOKUP_WAIT, lyrics), tokio::time::timeout(LOOKUP_WAIT, heat));
             let in_time = lyrics.is_ok() && heat.is_ok();
@@ -2936,6 +2965,8 @@ impl Backend {
     async fn start_playback(&self, listed: &str, song_of: Option<&Track>, carried: Option<Track>, ask: Option<crate::sources::Song>, play: Play) -> anyhow::Result<()> {
         let Play { generation, at, report } = play;
         let t0 = std::time::Instant::now();
+        // The prefetch of this song leaves yt-dlp's run for it to this play.
+        self.prefetch_for.lock().unwrap().play(listed, generation);
         // The sources' head start runs from the press, whatever else is looked up first.
         let head_start = tokio::time::Instant::now() + HEAD_START;
         // Skipped past: a wait for its stream ends there.
@@ -3140,9 +3171,11 @@ impl Backend {
     }
 
     fn stream_usable(&self, s: &Arc<Shared>) -> bool {
-        // (A file of one of the user's sources isn't YouTube's to cut off.) Nor one from a
-        // source the user has since switched off or changed (`sources_changed`).
-        s.error().is_none() && !s.retired() && !(self.visionos_hls.load(Ordering::Relaxed) && s.segments.is_none() && !s.own && !s.is_complete())
+        // Only visionOS's own files are what it cuts off: the flag doesn't say a thing of
+        // another source's (a Premium account's, yt-dlp's), which the video, asking visionOS
+        // anonymously, may set it for. Nor one from a source the user has since switched off
+        // or changed (`sources_changed`).
+        s.error().is_none() && !s.retired() && !(self.visionos_hls.load(Ordering::Relaxed) && s.visionos_file() && !s.is_complete())
     }
 
     fn cancel_if_not_current(&self, s: &Arc<Shared>) {
@@ -3154,7 +3187,8 @@ impl Backend {
     /// Open the next song's decoder ahead of the current track's end and queue it for
     /// gapless handoff. Errors fail quietly so normal end-of-track advance still runs.
     /// `ask`: the listed track as the user's sources are asked for it.
-    async fn stage_next(&self, listed: &str, after: u64, generation: u64, song_of: Option<&Track>, ask: Option<crate::sources::Song>, fallback_duration_ms: u64) -> anyhow::Result<()> {
+    #[allow(clippy::too_many_arguments)]
+    async fn stage_next(&self, listed: &str, after: u64, generation: u64, song_of: Option<&Track>, ask: Option<crate::sources::Song>, fallback_duration_ms: u64, speed: Arc<crate::audio::tempo::Speed>) -> anyhow::Result<()> {
         let still_staged = || {
             self.audio.status.wanted_gen.load(Ordering::Relaxed) == after
                 && self.audio.status.staged_gen.load(Ordering::Acquire) == generation
@@ -3232,7 +3266,7 @@ impl Backend {
                     let song_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
                     // Sing on: its vocals start now, ready when it plays.
                     let decoder = crate::sing::Sing::new(decoder, Some(shared2.clone()), std::time::Duration::ZERO, std::time::Duration::ZERO);
-                    let tempo = Box::new(crate::audio::tempo::Tempo::new(decoder, this.audio.status.speed_arc(), std::time::Duration::ZERO, song_ms.clone()));
+                    let tempo = Box::new(crate::audio::tempo::Tempo::new(decoder, speed, std::time::Duration::ZERO, song_ms.clone()));
                     shared2.warm_head(std::time::Duration::from_secs(1));
                     if valid() {
                         this.audio.send(AudioCmd::QueueNext { after, generation, tempo, song_ms, shared: shared2, fallback_duration_ms });
@@ -3540,10 +3574,18 @@ impl Backend {
             None => log::info!("stream {video_id}: {} bytes {} from {source:?}", s.size, s.kind()),
         }
         let shared = s.buffer(prefetch);
+        if source == Source::VisionOs && s.starts.is_none() {
+            shared.mark_visionos_file();
+        }
         if source == Source::YtDlpAfterBotCheck {
             shared.mark_after_bot_check();
         }
         self.note_refusal(&shared, source, video_id);
+        // Opened again, it's looked up afresh: not from a yt-dlp answer that failed. Forgotten
+        // as any URL source's stream fails, not only yt-dlp's (the song's answers go then
+        // too), before the reader hears of it and reopens it.
+        let (runs, id) = (self.ytdlp_runs.clone(), video_id.to_owned());
+        shared.on_failed(move || runs.forget(&id));
         let refresh = Some(self.refresher(source, video_id, &s));
         let (this, buffer, id) = (self.clone(), shared.clone(), video_id.to_owned());
         // A Clear cache from here on means this stream isn't kept.
@@ -3585,9 +3627,11 @@ impl Backend {
     /// Should `source`'s stream be refused for good (HTTP 403s past its URL refreshes), the
     /// song is opened from the next source in line for a while, not this one again.
     fn note_refusal(&self, shared: &Shared, source: Source, video_id: &str) {
-        let (refusals, hls, id) = (self.refusals.clone(), self.visionos_hls.clone(), video_id.to_owned());
+        let (refusals, hls, id, runs) = (self.refusals.clone(), self.visionos_hls.clone(), video_id.to_owned(), self.ytdlp_runs.clone());
         shared.on_refused(move || {
             log::warn!("{id}: {source:?} refused its stream; trying the next source from now on");
+            // Nor is a yt-dlp answer for it reused.
+            runs.forget(&id);
             // visionOS's HLS, next in line, goes before its file once the song reopens.
             if source == Source::VisionOs && !hls.swap(true, Ordering::Relaxed) {
                 log::warn!("visionOS file streams are refused here past 1 MiB; playing HLS from now on");
@@ -3614,6 +3658,8 @@ impl Backend {
             let (this, id, starts) = (this.clone(), id.clone(), starts.clone());
             Box::pin(async move {
                 let want = if opus { Want::Opus } else { Want::Aac };
+                // A fresh one: not the yt-dlp answer that was refused.
+                this.ytdlp_runs.forget(&id);
                 let s = this.resolve_from(source, &id, want, &|| false).await?;
                 // The buffer is laid out for the format it started with.
                 anyhow::ensure!(s.opus == opus, "the stream changed format");
@@ -3623,6 +3669,12 @@ impl Backend {
                 Ok(s.media)
             })
         })
+    }
+
+    /// Whether visionOS's file URLs are refused partway here, so its HLS plays instead: the
+    /// video player reads it, and sets it when it finds that out first.
+    pub fn visionos_hls_flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.visionos_hls.clone()
     }
 
     /// Resolves the video's stream afresh, for a request that got a 403, and hands back the
@@ -4082,6 +4134,9 @@ impl Backend {
         let listed = || self.listed.get(video_id, self.asking_as(), std::time::SystemTime::now());
         let pick = |videos: Vec<ytdlp::Video>| ytdlp::pick_video(&videos, max_height).cloned().ok_or_else(|| anyhow::anyhow!("no H.264 video listed"));
         let run = async {
+            // A run whose answer is reused lists nothing: yt-dlp is asked again. This drops
+            // the audio's kept answer too, on purpose: reused, it would list no videos.
+            self.ytdlp_runs.forget(video_id);
             self.resolve_from(Source::YtDlp, video_id, Want::Aac, cancel).await?;
             // Never the list as it is: its URLs may be another account's or exit's.
             pick(listed().ok_or_else(|| anyhow::anyhow!("the videos it listed can't be used: the account, proxy exit or clock changed, or a URL has no usable expiry time"))?)
@@ -4100,7 +4155,7 @@ impl Backend {
                 }
             })?;
             log::info!("yt-dlp: {video_id} video itag {}", v.itag);
-            anyhow::Ok(innertube::VideoStream { url, itag: v.itag, size: v.size, width: v.width, height: v.height, init_end, index, user_agent: v.user_agent })
+            anyhow::Ok(innertube::VideoStream { url, itag: v.itag, size: v.size, width: v.width, height: v.height, init_end, index, user_agent: v.user_agent, hls: None })
         };
         listed_or_run(listed().map(pick).transpose()?, run, open, cancel).await
     }
@@ -4112,16 +4167,17 @@ impl Backend {
 
     /// For a song visionOS says isn't available, ask the signed-in web player: an RSS
     /// episode plays from its feed, and a song it plays comes from it with Premium, else
-    /// from yt-dlp. A video that's gone costs that one request, as it did before.
+    /// from yt-dlp (`signed_in_retry_source`). A video that's gone costs that one request,
+    /// as it did before.
     async fn signed_in_retry(&self, session: &webmusic::Session, video_id: &str, want: Want, cancel: ytdlp::Cancel<'_>) -> anyhow::Result<(Source, ResolvedStream)> {
         if !self.refused(video_id, Source::Feed)
             && let Some(feed) = session.feed(&self.http(), &self.jsc, video_id).await?
         {
             return Ok((Source::Feed, self.feed_stream(feed).await?));
         }
-        let source = if self.is_premium(session).await { Source::WebMusic } else { Source::YtDlp };
+        let premium = self.is_premium(session).await;
         // iOS Producer, after this, may still have it.
-        anyhow::ensure!(!self.refused(video_id, source), "{source:?} refused this song lately");
+        let source = signed_in_retry_source(premium, |s| self.refused(video_id, s)).ok_or_else(|| anyhow::anyhow!("{:?} refused this song lately", Source::YtDlp))?;
         Ok((source, self.resolve_from(source, video_id, want, cancel).await?))
     }
 
@@ -4216,30 +4272,51 @@ impl Backend {
             }
             Source::Own => anyhow::bail!("the user's own sources aren't asked here"),
             Source::YtDlp | Source::YtDlpAfterBotCheck | Source::SafariHls => {
-                let asking_as = self.asking_as();
-                let session = self.api.account().ok_or_else(|| anyhow::anyhow!("sign in to play this song"))?;
                 let format = match (source, want) {
                     (Source::SafariHls, _) => ytdlp::Format::SafariHls,
                     (_, Want::Opus) => ytdlp::Format::Opus,
                     _ => ytdlp::Format::File,
                 };
-                let mut s = ytdlp::resolve(&self.http(), &self.data_dir, &session.cookie, video_id, format, cancel).await?;
-                // Cookies Google replaced while yt-dlp used the session.
-                self.api.keep(&session, s.replaced.iter().map(String::as_str));
-                if format == ytdlp::Format::SafariHls {
-                    let (segments, duration_ms) = crate::hls::safari_playlist(&self.http(), &s.url, &s.user_agent).await?;
-                    let (starts, urls) = segments.into_iter().unzip();
-                    let info = StreamInfo::new(Codec::Aac, s.itag, None, Origin::Stream);
-                    ResolvedStream { media: stream::Media::TransportStream(urls), starts: Some(starts), size: 0, duration_ms, user_agent: s.user_agent, loudness_db: None, opus: false, info }
-                } else {
-                    self.listed.add(video_id, asking_as, std::mem::take(&mut s.videos), std::time::SystemTime::now());
-                    // yt-dlp's JSON doesn't carry YouTube's loudness figure.
-                    let codec = if s.opus { Codec::Opus } else { Codec::Aac };
-                    let info = StreamInfo::new(codec, s.itag, crate::quality::kbps(s.size, s.duration_ms, s.bitrate), Origin::Stream);
-                    ResolvedStream { media: stream::Media::File(s.url), starts: None, size: s.size, duration_ms: s.duration_ms, user_agent: s.user_agent, loudness_db: None, opus: s.opus, info }
-                }
+                // yt-dlp takes seconds: a run for the same song, account and settings under
+                // way is waited for, and one done lately is reused while its URL lasts.
+                let key = RunKey { video_id: video_id.to_owned(), source, format, asking_as: self.asking_as(), settings: self.stream_settings(), ytdlp: ytdlp::swapped() };
+                let (this, id) = (self.clone(), video_id.to_owned());
+                // A prefetch waits for it as long as it wants the run (`PREFETCH_WANT`).
+                let prefetch = PREFETCH_WANT.try_with(YtDlpWant::clone).ok();
+                let (cancel, handing_off): (ytdlp::Cancel<'_>, _) = match &prefetch {
+                    Some(want) => (&*want.unwanted, Some(want.handing_off.clone())),
+                    None => (cancel, None),
+                };
+                self.ytdlp_runs.get(key, cancel, handing_off, move |unwanted| async move { this.run_ytdlp(&id, format, &*unwanted).await }).await?
             }
         })
+    }
+
+    /// A yt-dlp run for `video_id`'s stream in `format`, and when its URL stops working
+    /// (Unix time, s), if it says.
+    async fn run_ytdlp(&self, video_id: &str, format: ytdlp::Format, cancel: ytdlp::Cancel<'_>) -> anyhow::Result<(ResolvedStream, Option<u64>)> {
+        use crate::quality::{Codec, Origin, StreamInfo};
+        let asking_as = self.asking_as();
+        let session = self.api.account().ok_or_else(|| anyhow::anyhow!("sign in to play this song"))?;
+        let mut s = ytdlp::resolve(&self.http(), &self.data_dir, &session.cookie, video_id, format, cancel).await?;
+        // Cookies Google replaced while yt-dlp used the session.
+        self.api.keep(&session, s.replaced.iter().map(String::as_str));
+        let expires = ytdlp::expires(&s.url);
+        Ok((
+            if format == ytdlp::Format::SafariHls {
+                let (segments, duration_ms) = crate::hls::safari_playlist(&self.http(), &s.url, &s.user_agent).await?;
+                let (starts, urls) = segments.into_iter().unzip();
+                let info = StreamInfo::new(Codec::Aac, s.itag, None, Origin::Stream);
+                ResolvedStream { media: stream::Media::TransportStream(urls), starts: Some(starts), size: 0, duration_ms, user_agent: s.user_agent, loudness_db: None, opus: false, info }
+            } else {
+                self.listed.add(video_id, asking_as, std::mem::take(&mut s.videos), std::time::SystemTime::now());
+                // yt-dlp's JSON doesn't carry YouTube's loudness figure.
+                let codec = if s.opus { Codec::Opus } else { Codec::Aac };
+                let info = StreamInfo::new(codec, s.itag, crate::quality::kbps(s.size, s.duration_ms, s.bitrate), Origin::Stream);
+                ResolvedStream { media: stream::Media::File(s.url), starts: None, size: s.size, duration_ms: s.duration_ms, user_agent: s.user_agent, loudness_db: None, opus: s.opus, info }
+            },
+            expires,
+        ))
     }
 
     /// An RSS podcast episode's file, fetched from where its redirects (trackers, mostly)
@@ -4279,29 +4356,39 @@ impl Backend {
     /// The Premium check has answered, and the account doesn't have it. Doesn't ask or
     /// wait: while a check is running, it's not known yet.
     fn known_not_premium(&self) -> bool {
-        self.premium.try_lock().is_ok_and(|p| matches!(*p, Ok(false)))
+        !self.music_premium.load(Ordering::Relaxed) && self.premium.try_lock().is_ok_and(|p| matches!(*p, Ok(false)))
     }
 
     /// [`Self::known_not_premium`], for the sign-in and channel of `epoch` only. A switch
     /// changes the epoch before it forgets the old account's answer.
     fn not_premium_as_of(&self, epoch: u64) -> bool {
-        self.premium.try_lock().is_ok_and(|p| matches!(*p, Ok(false)) && self.api.epoch() == epoch)
+        !self.music_premium.load(Ordering::Relaxed) && self.premium.try_lock().is_ok_and(|p| matches!(*p, Ok(false)) && self.api.epoch() == epoch)
     }
 
-    /// Premium accounts can stream signed-in web player URLs without a PO token.
+    /// Premium accounts can stream signed-in web player URLs without a PO token. With
+    /// Settings › Account › My account has YouTube Music Premium on, the account has it
+    /// without asking; should YouTube refuse a stream after all, the song plays from the
+    /// next source in line (`note_refusal`).
     async fn is_premium(&self, session: &webmusic::Session) -> bool {
         const PREMIUM_RETRY: std::time::Duration = std::time::Duration::from_secs(300);
+        if self.music_premium.load(Ordering::Relaxed) {
+            return true;
+        }
         let mut premium = self.premium.lock().await;
         match *premium {
             Ok(p) => return p,
             Err(Some(at)) if at.elapsed() < PREMIUM_RETRY => return false,
             Err(_) => {}
         }
-        match session.is_premium(&self.http()).await {
-            Ok(p) => {
-                log::info!("account has Premium: {p}");
-                *premium = Ok(p);
-                p
+        match session.premium(&self.http()).await {
+            Ok(from) => {
+                match from {
+                    Some(webmusic::PremiumFrom::YouTube) => log::info!("account has Premium: true (YouTube Premium)"),
+                    Some(webmusic::PremiumFrom::Music) => log::info!("account has Premium: true (YouTube Music Premium)"),
+                    None => log::info!("account has Premium: false"),
+                }
+                *premium = Ok(from.is_some());
+                from.is_some()
             }
             Err(e) => {
                 log::warn!("Premium check failed: {e:#}");
@@ -4353,11 +4440,12 @@ impl Backend {
         &self.data_dir
     }
 
-    /// What a prefetch is opened for: High quality, the backup stream, and the list of
-    /// the user's sources. Changed while one is under way, it's dropped
-    /// (`set_high_quality`, `set_backup_stream`, `sources_changed`).
+    /// What a prefetch is opened for: High quality, the backup stream, Music Premium set
+    /// by hand, and the list of the user's sources. Changed while one is under way, it's
+    /// dropped (`set_high_quality`, `set_backup_stream`, `set_music_premium`,
+    /// `sources_changed`).
     fn stream_settings(&self) -> StreamSettings {
-        StreamSettings::read(&self.hq, &self.backup_stream)
+        StreamSettings::read(&self.hq, &self.backup_stream, &self.music_premium)
     }
 
     /// The next song, fetched ahead in the old quality, is fetched again in the new one.
@@ -4373,6 +4461,18 @@ impl Backend {
     pub fn set_backup_stream(&self, on: bool) {
         let mut prefetched = self.prefetched.lock().unwrap();
         if self.backup_stream.swap(on, Ordering::Relaxed) != on {
+            let next = prefetched.take();
+            drop(prefetched);
+            self.drop_next(next);
+        }
+    }
+
+    /// Settings › Account › My account has YouTube Music Premium. The next song, fetched
+    /// ahead as the account was taken to be, is fetched again. (Turned on in Settings, the
+    /// signed-in player is warmed there, `warm_signed_in`; at launch it is anyway.)
+    pub fn set_music_premium(&self, on: bool) {
+        let mut prefetched = self.prefetched.lock().unwrap();
+        if self.music_premium.swap(on, Ordering::Relaxed) != on {
             let next = prefetched.take();
             drop(prefetched);
             self.drop_next(next);
@@ -5331,6 +5431,13 @@ fn signed_in_order(premium: bool, safari: bool, blocked: bool, refused: impl Fn(
     [premium.then_some(Source::WebMusic), (safari && blocked).then_some(Source::SafariHls), Some(ytdlp)].into_iter().flatten().filter(|&s| !refused(s)).collect()
 }
 
+/// The one signed-in player `signed_in_retry` asks: Premium's web player, else yt-dlp.
+/// One that refused the song's stream lately (`refused`) is passed over, so an account
+/// taken to have Premium by mistake still gets yt-dlp. `None`: each one refused it.
+fn signed_in_retry_source(premium: bool, refused: impl Fn(Source) -> bool) -> Option<Source> {
+    [premium.then_some(Source::WebMusic), Some(Source::YtDlp)].into_iter().flatten().find(|&s| !refused(s))
+}
+
 /// Whether visionOS's file is out for a song: it refused the song's stream lately
 /// (`refused`), or, for a download (`best`), its files are refused past 1 MiB here
 /// (`hls_only`). A download takes the whole file, so it would stop there too.
@@ -5385,13 +5492,20 @@ fn drop_prefetch(prefetched: &StreamSlot) {
 struct StreamSettings {
     high_quality: bool,
     backup_stream: bool,
+    /// Settings › Account › My account has YouTube Music Premium.
+    music_premium: bool,
     /// The list of the user's sources it was found by (`sources::changes`).
     sources: u64,
 }
 
 impl StreamSettings {
-    fn read(hq: &std::sync::atomic::AtomicBool, backup_stream: &std::sync::atomic::AtomicBool) -> Self {
-        Self { high_quality: hq.load(Ordering::Relaxed), backup_stream: backup_stream.load(Ordering::Relaxed), sources: crate::sources::changes() }
+    fn read(hq: &std::sync::atomic::AtomicBool, backup_stream: &std::sync::atomic::AtomicBool, music_premium: &std::sync::atomic::AtomicBool) -> Self {
+        Self {
+            high_quality: hq.load(Ordering::Relaxed),
+            backup_stream: backup_stream.load(Ordering::Relaxed),
+            music_premium: music_premium.load(Ordering::Relaxed),
+            sources: crate::sources::changes(),
+        }
     }
 }
 
@@ -5513,6 +5627,306 @@ async fn listed_or_run<V, T, F: Future<Output = anyhow::Result<T>>>(listed: Opti
     open(run.await?).await
 }
 
+/// How long before its URL's `expire` a yt-dlp run's answer stops being reused (s): the
+/// song still has to play from it.
+const REUSE_MARGIN: u64 = 5 * 60;
+
+/// How long an answer whose URL says no `expire` is reused (s).
+const REUSE_UNDATED: u64 = 30 * 60;
+
+/// The most yt-dlp answers kept for reuse.
+const REUSE_MOST: usize = 8;
+
+/// What a yt-dlp run's answer is for: asked as anything else, yt-dlp is asked again.
+#[derive(Clone, PartialEq)]
+struct RunKey {
+    video_id: String,
+    source: Source,
+    format: ytdlp::Format,
+    /// `Backend::asking_as`: the account and channel, and the proxy's exit.
+    asking_as: (u64, u32),
+    settings: StreamSettings,
+    /// `ytdlp::swapped`: a newer yt-dlp is asked afresh.
+    ytdlp: u64,
+}
+
+struct Reusable<V> {
+    key: RunKey,
+    /// When its URL stops working (Unix time, s), if it says.
+    expires: Option<u64>,
+    /// Reused until then (Unix time, s).
+    until: u64,
+    value: V,
+}
+
+/// Until when an answer whose URL `expires` then, got at `now`, is reused (Unix time, s).
+fn reusable_until(expires: Option<u64>, now: u64) -> u64 {
+    match expires {
+        Some(at) => at.saturating_sub(REUSE_MARGIN),
+        None => now + REUSE_UNDATED,
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+/// How long a yt-dlp run goes on with nobody waiting, when the last to stop was a prefetch
+/// whose song's play is asked (`YtDlpWant::handing_off`): the play waits for it a moment
+/// later, after its sources' head start, say. A play skipped past it ends it at once.
+const HANDOFF_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The song the latest prefetch was asked for, and the play asked for it since (#1220).
+#[derive(Default)]
+struct PrefetchFor {
+    /// As listed.
+    listed: String,
+    /// The play's generation, once one is asked for it.
+    played: Option<u64>,
+}
+
+impl PrefetchFor {
+    /// `listed` plays now, as of `generation`.
+    fn play(&mut self, listed: &str, generation: u64) {
+        if self.listed == listed {
+            self.played = Some(generation);
+        }
+    }
+
+    /// Whether the prefetch of `listed` still waits for its yt-dlp run: it's the song the
+    /// latest one is for, and no play of it was asked since (which waits for it then).
+    fn wants(&self, listed: &str) -> bool {
+        self.listed == listed && self.played.is_none()
+    }
+
+    /// Whether it lets go of the run for its play, the one still wanted (`wanted_gen`):
+    /// not skipped past already.
+    fn handing_off(&self, listed: &str, wanted_gen: u64) -> bool {
+        self.listed == listed && self.played == Some(wanted_gen)
+    }
+}
+
+/// How long a prefetch waits for its song's yt-dlp run, which can outlast the play it was
+/// asked during (`Backend::prefetch`).
+#[derive(Clone)]
+struct YtDlpWant {
+    unwanted: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// As it stops waiting: whether that's for its song's play (`HANDOFF_GRACE`).
+    handing_off: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+tokio::task_local! {
+    /// Set while a prefetch looks its song up: the yt-dlp run's wait goes by it, and the
+    /// rest of the lookup by the prefetch's own `cancel`.
+    static PREFETCH_WANT: YtDlpWant;
+}
+
+/// Who waits for a yt-dlp run. Once nobody does, it stops (`abandoned`), and isn't joined.
+#[derive(Default)]
+struct RunWaiters {
+    waiters: usize,
+    /// Until when it goes on with nobody waiting (`HANDOFF_GRACE`).
+    grace: Option<tokio::time::Instant>,
+    /// Whether the play it's handed over to is still wanted: the grace ends with it.
+    handed_to: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    abandoned: bool,
+}
+
+impl RunWaiters {
+    /// One more waits for it, unless it stopped.
+    fn join(&mut self) -> bool {
+        if !self.abandoned {
+            self.waiters += 1;
+            self.grace = None;
+            self.handed_to = None;
+        }
+        !self.abandoned
+    }
+
+    /// One stops waiting. `handing_off`: a prefetch, for its song's play, still wanted
+    /// while it's true: if nobody else waits, the run goes on for `HANDOFF_GRACE`, or
+    /// until that play is skipped past. Anyone else (a play skipped) leaving last ends it then.
+    fn leave(&mut self, handing_off: Option<Arc<dyn Fn() -> bool + Send + Sync>>) {
+        self.waiters -= 1;
+        self.handed_to = handing_off.filter(|_| self.waiters == 0);
+        self.grace = self.handed_to.is_some().then(|| tokio::time::Instant::now() + HANDOFF_GRACE);
+    }
+
+    /// The run's `Cancel`: true for good once nobody waits.
+    fn unwanted(&mut self) -> bool {
+        let graced = self.grace.is_some_and(|until| tokio::time::Instant::now() < until) && self.handed_to.as_ref().is_some_and(|still| still());
+        self.abandoned |= self.waiters == 0 && !graced;
+        self.abandoned
+    }
+}
+
+/// A waiter of a run, which leaves it when dropped.
+struct Leave {
+    waiting: Arc<std::sync::Mutex<RunWaiters>>,
+    handing_off: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+impl Drop for Leave {
+    fn drop(&mut self) {
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).leave(self.handing_off.take());
+    }
+}
+
+/// A run under way, which is no longer once its task ends, a panic included: it isn't
+/// joined after that.
+struct Ended<V: Clone + Send + Sync + 'static>(Arc<YtDlpRuns<V>>, Arc<std::sync::Mutex<RunWaiters>>);
+
+impl<V: Clone + Send + Sync + 'static> Drop for Ended<V> {
+    fn drop(&mut self) {
+        self.0.running.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| !Arc::ptr_eq(&r.waiting, &self.1));
+    }
+}
+
+/// A yt-dlp run's failure, as each of its waiters gets it when more than one does. It reads
+/// as the run's error does: its message, then that error's causes as its own. (`unreachable`
+/// looks inside it for the top one.)
+#[derive(Debug)]
+struct RunFailed(Arc<anyhow::Error>);
+
+impl std::fmt::Display for RunFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for RunFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
+
+/// What a run's waiters get: `None` until it's done.
+type RunDone<V> = tokio::sync::watch::Receiver<Option<Result<V, Arc<anyhow::Error>>>>;
+
+struct Running<V> {
+    key: RunKey,
+    waiting: Arc<std::sync::Mutex<RunWaiters>>,
+    done: RunDone<V>,
+}
+
+/// A run's `Cancel`, which it's handed (`YtDlpRuns::get`).
+type Unwanted = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The yt-dlp runs under way and their answers of late (#1220). A play and a prefetch of the
+/// same song wait for one run, which stops only once nothing waits for it: a song skipped
+/// that nothing else wants still stops at once. And an answer is reused while its URL lasts,
+/// also one that came after everyone stopped waiting: a song that stays next while others
+/// play isn't looked up again, seconds each time.
+struct YtDlpRuns<V> {
+    kept: std::sync::Mutex<Vec<Reusable<V>>>,
+    running: std::sync::Mutex<Vec<Running<V>>>,
+}
+
+impl<V> Default for YtDlpRuns<V> {
+    fn default() -> Self {
+        Self { kept: Default::default(), running: Default::default() }
+    }
+}
+
+impl<V: Clone + Send + Sync + 'static> YtDlpRuns<V> {
+    /// The answer kept for `key`, and how long its URL has left (s).
+    fn reused(&self, key: &RunKey, now: u64) -> Option<(V, u64)> {
+        let mut kept = self.kept.lock().unwrap();
+        kept.retain(|k| k.until > now);
+        let at = kept.iter().position(|k| k.key == *key)?;
+        // The most lately used go last, and are dropped last.
+        let k = kept.remove(at);
+        let found = (k.value.clone(), k.expires.unwrap_or(k.until).saturating_sub(now));
+        kept.push(k);
+        Some(found)
+    }
+
+    fn keep(&self, key: RunKey, value: V, expires: Option<u64>, now: u64) {
+        let until = reusable_until(expires, now);
+        let mut kept = self.kept.lock().unwrap();
+        kept.retain(|k| k.until > now && k.key != key);
+        if until <= now {
+            return;
+        }
+        kept.push(Reusable { key, expires, until, value });
+        let over = kept.len().saturating_sub(REUSE_MOST);
+        kept.drain(..over);
+    }
+
+    /// `video_id`'s answers aren't reused: a source refused its stream, or it failed.
+    fn forget(&self, video_id: &str) {
+        self.kept.lock().unwrap().retain(|k| k.key.video_id != video_id);
+    }
+
+    fn clear(&self) {
+        self.kept.lock().unwrap().clear();
+    }
+
+    /// The answer for `key`: one kept, else that of the run under way, else of a `run`
+    /// started now, which is handed its `Cancel`. `cancel`: what it's for is moot, so this
+    /// stops waiting for it; `handing_off`, asked then and on: for the song's play, which
+    /// waits for it next (`RunWaiters::leave`).
+    async fn get<F>(self: &Arc<Self>, key: RunKey, cancel: ytdlp::Cancel<'_>, handing_off: Option<Arc<dyn Fn() -> bool + Send + Sync>>, run: impl FnOnce(Unwanted) -> F) -> anyhow::Result<V>
+    where
+        F: Future<Output = anyhow::Result<(V, Option<u64>)>> + Send + 'static,
+    {
+        if cancel() {
+            return Err(ytdlp::Cancelled.into());
+        }
+        let (waiting, mut done) = {
+            let mut running = self.running.lock().unwrap();
+            if let Some((value, left)) = self.reused(&key, unix_now()) {
+                log::info!("stream {}: reusing yt-dlp result (expires in {left}s)", key.video_id);
+                return Ok(value);
+            }
+            // (Not one whose task is gone without a word: it panicked.)
+            match running.iter().find(|r| r.key == key && r.done.has_changed().is_ok() && r.waiting.lock().unwrap().join()) {
+                Some(r) => {
+                    log::info!("stream {}: waiting for the yt-dlp run under way", key.video_id);
+                    (r.waiting.clone(), r.done.clone())
+                }
+                None => {
+                    let waiting = Arc::new(std::sync::Mutex::new(RunWaiters { waiters: 1, ..Default::default() }));
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    running.retain(|r| r.key != key);
+                    running.push(Running { key: key.clone(), waiting: waiting.clone(), done: rx.clone() });
+                    let unwanted: Unwanted = {
+                        let waiting = waiting.clone();
+                        Arc::new(move || waiting.lock().unwrap().unwanted())
+                    };
+                    let task = run(unwanted);
+                    let ended = Ended(self.clone(), waiting.clone());
+                    tokio::spawn(async move {
+                        let answer = match task.await {
+                            Ok((value, expires)) => {
+                                ended.0.keep(key, value.clone(), expires, unix_now());
+                                Ok(value)
+                            }
+                            Err(e) => Err(Arc::new(e)),
+                        };
+                        drop(ended);
+                        let _ = tx.send(Some(answer));
+                    });
+                    (waiting, rx)
+                }
+            }
+        };
+        let mut leave = Leave { waiting, handing_off: None };
+        let answer = unless(cancel, async { done.wait_for(Option::is_some).await.ok().and_then(|a| a.clone()) }).await;
+        leave.handing_off = handing_off.filter(|still| answer.is_none() && still());
+        drop(leave);
+        // The last to hold the error gets it as it is.
+        drop(done);
+        match answer {
+            None => Err(ytdlp::Cancelled.into()),
+            Some(None) => Err(anyhow::anyhow!("yt-dlp's run ended without an answer")),
+            Some(Some(Ok(value))) => Ok(value),
+            Some(Some(Err(e))) if e.is::<ytdlp::Cancelled>() => Err(ytdlp::Cancelled.into()),
+            Some(Some(Err(e))) => Err(Arc::try_unwrap(e).unwrap_or_else(|shared| RunFailed(shared).into())),
+        }
+    }
+}
+
 enum Found {
     Saved(Arc<Shared>),
     /// At one of the user's own sources, its download under way.
@@ -5520,6 +5934,7 @@ enum Found {
     Url(Source, ResolvedStream),
 }
 
+#[derive(Clone)]
 struct ResolvedStream {
     media: stream::Media,
     /// HLS: each segment's start (s).
@@ -5649,6 +6064,10 @@ fn gone(e: &anyhow::Error) -> bool {
 /// that answered and wouldn't pass the request on (it wants a sign-in, say): reqwest
 /// counts that as connecting too, and its own error says more.
 fn unreachable(e: &anyhow::Error) -> bool {
+    // A shared yt-dlp failure hides its top error from the chain: it's looked at whole.
+    if let Some(shared) = e.chain().find_map(|c| c.downcast_ref::<RunFailed>()) {
+        return unreachable(&shared.0);
+    }
     let proxy_said_no = e.chain().any(|c| matches!(c.to_string().as_str(), "tunnel error: proxy authorization required" | "tunnel error: unsuccessful"));
     !proxy_said_no && e.chain().any(|c| c.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_connect))
 }
@@ -5673,30 +6092,34 @@ mod stream_settings_tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
 
-    /// A prefetch under way when High quality (or the backup stream) changes is for the
-    /// old setting: what it was opened for no longer matches, so it isn't installed.
+    /// A prefetch under way when High quality (the backup stream, Music Premium set by
+    /// hand) changes is for the old setting: what it was opened for no longer matches, so
+    /// it isn't installed.
     #[test]
     fn a_prefetch_from_before_a_quality_change_is_stale() {
-        let (hq, backup) = (AtomicBool::new(false), AtomicBool::new(false));
-        let opened_for = StreamSettings::read(&hq, &backup);
-        assert_eq!(StreamSettings::read(&hq, &backup), opened_for);
+        let (hq, backup, music_premium) = (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false));
+        let opened_for = StreamSettings::read(&hq, &backup, &music_premium);
+        assert_eq!(StreamSettings::read(&hq, &backup, &music_premium), opened_for);
         hq.store(true, Ordering::Relaxed);
-        assert_ne!(StreamSettings::read(&hq, &backup), opened_for, "High quality turned on");
+        assert_ne!(StreamSettings::read(&hq, &backup, &music_premium), opened_for, "High quality turned on");
         hq.store(false, Ordering::Relaxed);
         backup.store(true, Ordering::Relaxed);
-        assert_ne!(StreamSettings::read(&hq, &backup), opened_for, "the backup stream turned on");
+        assert_ne!(StreamSettings::read(&hq, &backup, &music_premium), opened_for, "the backup stream turned on");
+        backup.store(false, Ordering::Relaxed);
+        music_premium.store(true, Ordering::Relaxed);
+        assert_ne!(StreamSettings::read(&hq, &backup, &music_premium), opened_for, "Music Premium set by hand");
     }
 
     /// Nor one opened while the user's list of sources changed: it was found by the old
     /// list, and would put a removed source's file back where `sources_changed` cleared it.
     #[test]
     fn a_prefetch_from_before_the_sources_changed_is_stale() {
-        let (hq, backup) = (AtomicBool::new(false), AtomicBool::new(false));
-        let opened_for = StreamSettings::read(&hq, &backup);
+        let (hq, backup, music_premium) = (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false));
+        let opened_for = StreamSettings::read(&hq, &backup, &music_premium);
         // (A folder with nothing saved: the list in use becomes an empty one.)
         let dir = std::env::temp_dir().join(format!("ytm-rs-stream-settings-{}", std::process::id()));
         crate::sources::load(&dir);
-        assert_ne!(StreamSettings::read(&hq, &backup), opened_for, "the list was put to use again");
+        assert_ne!(StreamSettings::read(&hq, &backup, &music_premium), opened_for, "the list was put to use again");
     }
 }
 
@@ -6206,6 +6629,18 @@ mod resolve_tests {
     }
 
     #[test]
+    fn a_signed_in_retry_falls_back_to_ytdlp() {
+        use Source::*;
+        let none = |_: Source| false;
+        assert_eq!(signed_in_retry_source(false, none), Some(YtDlp));
+        assert_eq!(signed_in_retry_source(true, none), Some(WebMusic));
+        // Taken to have Premium, and the web player refused it: yt-dlp, not nothing.
+        assert_eq!(signed_in_retry_source(true, |s| s == WebMusic), Some(YtDlp));
+        assert_eq!(signed_in_retry_source(false, |s| s == YtDlp), None);
+        assert_eq!(signed_in_retry_source(true, |_| true), None);
+    }
+
+    #[test]
     fn a_video_goes_past_visionos_where_its_audio_does() {
         assert!(video_elsewhere(&refused("UNPLAYABLE", "This video is not available")));
         assert!(video_elsewhere(&refused("ERROR", "This video is unavailable")));
@@ -6297,6 +6732,362 @@ mod resolve_tests {
         // Nothing would show it any more.
         let (got, done) = tried(Some("old"), "new", true).await;
         assert!(got.is_err() && done == ["old"], "{done:?}");
+    }
+
+    fn run_key(video_id: &str) -> RunKey {
+        RunKey { video_id: video_id.into(), source: Source::YtDlp, format: ytdlp::Format::File, asking_as: (1, 0), settings: StreamSettings { high_quality: false, backup_stream: false, music_premium: false, sources: 0 }, ytdlp: 0 }
+    }
+
+    #[test]
+    fn a_yt_dlp_answer_is_reused_until_its_url_expires() {
+        let now = 1_797_700_000;
+        let url = format!("https://rr1---sn-a.googlevideo.com/videoplayback?expire={}&itag=251", now + 6 * 3600);
+        let expires = ytdlp::expires(&url);
+        assert_eq!(expires, Some(now + 6 * 3600));
+        let runs = YtDlpRuns::default();
+        runs.keep(run_key("a"), "a's", expires, now);
+        assert_eq!(runs.reused(&run_key("a"), now + 60), Some(("a's", 6 * 3600 - 60)));
+        // Not so near the end that the song can't play from it.
+        let last = now + 6 * 3600 - REUSE_MARGIN;
+        assert!(runs.reused(&run_key("a"), last - 1).is_some());
+        assert_eq!(runs.reused(&run_key("a"), last), None);
+        // One that's about to expire isn't kept at all.
+        runs.keep(run_key("b"), "b's", Some(now + 60), now);
+        assert_eq!(runs.reused(&run_key("b"), now), None);
+        assert_eq!(ytdlp::expires("https://example.invalid/videoplayback?itag=251"), None);
+    }
+
+    #[test]
+    fn an_answer_whose_url_says_no_expiry_is_reused_for_half_an_hour() {
+        let runs = YtDlpRuns::default();
+        runs.keep(run_key("a"), "a's", None, 1000);
+        assert!(runs.reused(&run_key("a"), 1000 + REUSE_UNDATED - 1).is_some());
+        assert_eq!(runs.reused(&run_key("a"), 1000 + REUSE_UNDATED), None);
+    }
+
+    #[test]
+    fn the_least_lately_used_answer_goes_first_past_the_most_kept() {
+        let runs = YtDlpRuns::default();
+        let ids: Vec<String> = (0..REUSE_MOST).map(|n| n.to_string()).collect();
+        for id in &ids {
+            runs.keep(run_key(id), id.clone(), None, 1000);
+        }
+        // The first is used, so the second is the least lately used now.
+        assert!(runs.reused(&run_key("0"), 1000).is_some());
+        runs.keep(run_key("new"), "new".into(), None, 1000);
+        assert_eq!(runs.kept.lock().unwrap().len(), REUSE_MOST);
+        assert!(runs.reused(&run_key("0"), 1000).is_some() && runs.reused(&run_key("new"), 1000).is_some());
+        assert_eq!(runs.reused(&run_key("1"), 1000), None);
+        // The same song and key again replaces its answer.
+        runs.keep(run_key("new"), "newer".into(), None, 1000);
+        assert_eq!(runs.kept.lock().unwrap().len(), REUSE_MOST);
+        assert_eq!(runs.reused(&run_key("new"), 1000).map(|(v, _)| v).as_deref(), Some("newer"));
+    }
+
+    #[test]
+    fn an_answer_isnt_reused_for_another_account_setting_source_or_yt_dlp() {
+        let runs = YtDlpRuns::default();
+        runs.keep(run_key("a"), "a's", None, 1000);
+        let other = [
+            RunKey { asking_as: (2, 0), ..run_key("a") },
+            RunKey { asking_as: (1, 1), ..run_key("a") },
+            RunKey { settings: StreamSettings { high_quality: true, ..run_key("a").settings }, ..run_key("a") },
+            RunKey { settings: StreamSettings { backup_stream: true, ..run_key("a").settings }, ..run_key("a") },
+            RunKey { settings: StreamSettings { music_premium: true, ..run_key("a").settings }, ..run_key("a") },
+            RunKey { settings: StreamSettings { sources: 1, ..run_key("a").settings }, ..run_key("a") },
+            RunKey { source: Source::SafariHls, ..run_key("a") },
+            RunKey { format: ytdlp::Format::Opus, ..run_key("a") },
+            RunKey { ytdlp: 1, ..run_key("a") },
+            run_key("b"),
+        ];
+        for key in &other {
+            assert_eq!(runs.reused(key, 1000), None);
+        }
+        assert!(runs.reused(&run_key("a"), 1000).is_some());
+        runs.clear();
+        assert_eq!(runs.reused(&run_key("a"), 1000), None);
+    }
+
+    #[test]
+    fn a_refused_songs_answer_isnt_reused() {
+        let runs = YtDlpRuns::default();
+        runs.keep(run_key("a"), "a's", None, 1000);
+        runs.keep(RunKey { format: ytdlp::Format::Opus, ..run_key("a") }, "a's opus", None, 1000);
+        runs.keep(run_key("b"), "b's", None, 1000);
+        runs.forget("a");
+        assert_eq!(runs.reused(&run_key("a"), 1000), None);
+        assert_eq!(runs.reused(&RunKey { format: ytdlp::Format::Opus, ..run_key("a") }, 1000), None);
+        assert!(runs.reused(&run_key("b"), 1000).is_some());
+    }
+
+    /// What `fake_run`'s run gives back.
+    type FakeAnswer = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<(&'static str, Option<u64>)>> + Send>>;
+
+    /// A run that hands its `Cancel` over, and answers once told to.
+    fn fake_run(started: &std::sync::Arc<std::sync::atomic::AtomicUsize>, handed: tokio::sync::mpsc::UnboundedSender<Unwanted>, answer: tokio::sync::oneshot::Receiver<&'static str>) -> impl FnOnce(Unwanted) -> FakeAnswer + use<> {
+        let started = started.clone();
+        move |unwanted| {
+            started.fetch_add(1, Ordering::Relaxed);
+            let _ = handed.send(unwanted);
+            Box::pin(async move { Ok((answer.await?, None)) })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_request_for_a_song_waits_for_its_run_under_way() {
+        let runs = Arc::new(YtDlpRuns::default());
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (handed, mut unwanted) = tokio::sync::mpsc::unbounded_channel();
+        let (tell, answer) = tokio::sync::oneshot::channel();
+        let first = tokio::spawn({
+            let (runs, run) = (runs.clone(), fake_run(&started, handed.clone(), answer));
+            async move { runs.get(run_key("a"), &|| false, None, run).await.unwrap() }
+        });
+        let unwanted = unwanted.recv().await.unwrap();
+        // The next song's prefetch, asked again as another song starts: it joins.
+        let (_, never) = tokio::sync::oneshot::channel();
+        let second = tokio::spawn({
+            let (runs, run) = (runs.clone(), fake_run(&started, handed, never));
+            async move { runs.get(run_key("a"), &|| false, None, run).await.unwrap() }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!unwanted());
+        tell.send("a's").unwrap();
+        assert_eq!((first.await.unwrap(), second.await.unwrap()), ("a's", "a's"));
+        assert_eq!(started.load(Ordering::Relaxed), 1);
+        // And then it's reused: no run.
+        let (handed, _) = tokio::sync::mpsc::unbounded_channel();
+        let (_, never) = tokio::sync::oneshot::channel();
+        assert_eq!(runs.get(run_key("a"), &|| false, None, fake_run(&started, handed, never)).await.unwrap(), "a's");
+        assert_eq!(started.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_stops_only_once_nothing_waits_for_it_and_its_late_answer_is_kept() {
+        let runs = Arc::new(YtDlpRuns::default());
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (handed, mut unwanted) = tokio::sync::mpsc::unbounded_channel();
+        let (tell, answer) = tokio::sync::oneshot::channel();
+        let (play_skipped, prefetch_moot) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let play = tokio::spawn({
+            let (runs, run, skipped) = (runs.clone(), fake_run(&started, handed.clone(), answer), play_skipped.clone());
+            async move { runs.get(run_key("a"), &|| skipped.load(Ordering::Relaxed), None, run).await }
+        });
+        let unwanted = unwanted.recv().await.unwrap();
+        let (_, never) = tokio::sync::oneshot::channel();
+        let prefetch = tokio::spawn({
+            let (runs, run, moot) = (runs.clone(), fake_run(&started, handed, never), prefetch_moot.clone());
+            async move { runs.get(run_key("a"), &|| moot.load(Ordering::Relaxed), None, run).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // The play is skipped, but the prefetch still wants it.
+        play_skipped.store(true, Ordering::Relaxed);
+        assert!(play.await.unwrap().unwrap_err().is::<ytdlp::Cancelled>());
+        assert!(!unwanted());
+        // Nothing wants it now: it stops.
+        prefetch_moot.store(true, Ordering::Relaxed);
+        assert!(prefetch.await.unwrap().unwrap_err().is::<ytdlp::Cancelled>());
+        assert!(unwanted());
+        // Stopped, it isn't joined: a request now starts another run.
+        let (handed, mut unwanted_again) = tokio::sync::mpsc::unbounded_channel();
+        let (tell_again, answer_again) = tokio::sync::oneshot::channel();
+        let again = tokio::spawn({
+            let (runs, run) = (runs.clone(), fake_run(&started, handed, answer_again));
+            async move { runs.get(run_key("a"), &|| false, None, run).await.unwrap() }
+        });
+        let _ = unwanted_again.recv().await.unwrap();
+        assert_eq!(started.load(Ordering::Relaxed), 2);
+        tell_again.send("again").unwrap();
+        assert_eq!(again.await.unwrap(), "again");
+        // An answer that comes after everyone stopped waiting is kept all the same.
+        let _ = tell.send("late");
+        let (handed, mut unwanted) = tokio::sync::mpsc::unbounded_channel();
+        let (tell, answer) = tokio::sync::oneshot::channel();
+        let gone_flag = Arc::new(AtomicBool::new(false));
+        let gone = tokio::spawn({
+            let (runs, run, flag) = (runs.clone(), fake_run(&started, handed, answer), gone_flag.clone());
+            async move { runs.get(run_key("b"), &|| flag.load(Ordering::Relaxed), None, run).await }
+        });
+        let _ = unwanted.recv().await.unwrap();
+        gone_flag.store(true, Ordering::Relaxed);
+        assert!(gone.await.unwrap().is_err());
+        tell.send("b's").unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(runs.reused(&run_key("b"), unix_now()).map(|(v, _)| v), Some("b's"));
+    }
+
+    /// Which song the latest prefetch is for and the plays asked since (`PrefetchFor`), and
+    /// the play wanted now (`wanted_gen`), as `Backend` has them.
+    type Asked = (Arc<std::sync::Mutex<PrefetchFor>>, Arc<std::sync::atomic::AtomicU64>);
+
+    fn asked_for(listed: &str, generation: u64) -> Asked {
+        (Arc::new(std::sync::Mutex::new(PrefetchFor { listed: listed.into(), played: None })), Arc::new(std::sync::atomic::AtomicU64::new(generation)))
+    }
+
+    /// The prefetch of "p" waiting for its yt-dlp run as `Backend::prefetch` does.
+    fn prefetch_waits<F>(runs: &Arc<YtDlpRuns<&'static str>>, run: impl FnOnce(Unwanted) -> F + Send + 'static, (prefetch, wanted): &Asked) -> tokio::task::JoinHandle<anyhow::Result<&'static str>>
+    where
+        F: Future<Output = anyhow::Result<(&'static str, Option<u64>)>> + Send + 'static,
+    {
+        let (runs, prefetch, wanted) = (runs.clone(), prefetch.clone(), wanted.clone());
+        tokio::spawn(async move {
+            let unwanted = || !prefetch.lock().unwrap().wants("p");
+            let handing_off: Arc<dyn Fn() -> bool + Send + Sync> = {
+                let prefetch = prefetch.clone();
+                Arc::new(move || prefetch.lock().unwrap().handing_off("p", wanted.load(Ordering::Relaxed)))
+            };
+            runs.get(run_key("p"), &unwanted, Some(handing_off), run).await
+        })
+    }
+
+    /// "p" asked to play as `generation`, waiting for its yt-dlp run until it's skipped past.
+    fn play_waits<F>(runs: &Arc<YtDlpRuns<&'static str>>, run: impl FnOnce(Unwanted) -> F + Send + 'static, (prefetch, wanted): &Asked, generation: u64) -> tokio::task::JoinHandle<anyhow::Result<&'static str>>
+    where
+        F: Future<Output = anyhow::Result<(&'static str, Option<u64>)>> + Send + 'static,
+    {
+        wanted.store(generation, Ordering::Relaxed);
+        prefetch.lock().unwrap().play("p", generation);
+        let (runs, wanted) = (runs.clone(), wanted.clone());
+        tokio::spawn(async move { runs.get(run_key("p"), &|| wanted.load(Ordering::Relaxed) != generation, None, run).await })
+    }
+
+    /// How many wait for the run of "p" under way.
+    fn waiters(runs: &YtDlpRuns<&'static str>) -> usize {
+        runs.running.lock().unwrap().iter().find(|r| r.key == run_key("p")).map_or(0, |r| r.waiting.lock().unwrap().waiters)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_prefetch_hands_its_yt_dlp_run_over_to_its_songs_play() {
+        use std::time::Duration;
+        // Let go of for a play that doesn't come, it stops after a moment.
+        let mut waiting = RunWaiters { waiters: 1, ..Default::default() };
+        waiting.leave(Some(Arc::new(|| true)));
+        assert!(!waiting.unwanted());
+        tokio::time::advance(HANDOFF_GRACE - Duration::from_millis(1)).await;
+        assert!(!waiting.unwanted());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(waiting.unwanted() && !waiting.join());
+
+        let runs = Arc::new(YtDlpRuns::default());
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asked = asked_for("p", 1);
+        let (handed, mut unwanted) = tokio::sync::mpsc::unbounded_channel();
+        let (tell, answer) = tokio::sync::oneshot::channel();
+        let prefetch = prefetch_waits(&runs, fake_run(&started, handed.clone(), answer), &asked);
+        let unwanted = unwanted.recv().await.unwrap();
+        // Its play is asked: the prefetch lets go before the play comes to wait for it.
+        asked.1.store(2, Ordering::Relaxed);
+        asked.0.lock().unwrap().play("p", 2);
+        assert!(prefetch.await.unwrap().unwrap_err().is::<ytdlp::Cancelled>());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!unwanted());
+        let (_, never) = tokio::sync::oneshot::channel();
+        let play = play_waits(&runs, fake_run(&started, handed, never), &asked, 2);
+        // The play waits for it, past the grace too: it isn't run again.
+        tokio::time::sleep(HANDOFF_GRACE * 2).await;
+        assert!(!unwanted());
+        assert_eq!((started.load(Ordering::Relaxed), waiters(&runs)), (1, 1));
+        tell.send("p's").unwrap();
+        assert_eq!(play.await.unwrap().unwrap(), "p's");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_skipped_play_stops_its_yt_dlp_run_at_once() {
+        use std::time::Duration;
+        // Nothing else waits for it.
+        let runs = Arc::new(YtDlpRuns::default());
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asked = asked_for("", 1);
+        let (handed, mut unwanted) = tokio::sync::mpsc::unbounded_channel();
+        let (_tell, answer) = tokio::sync::oneshot::channel();
+        let play = play_waits(&runs, fake_run(&started, handed.clone(), answer), &asked, 2);
+        let first = unwanted.recv().await.unwrap();
+        asked.1.store(3, Ordering::Relaxed);
+        assert!(play.await.unwrap().unwrap_err().is::<ytdlp::Cancelled>());
+        assert!(first());
+
+        // Handed over by its prefetch first: the grace is over once the play waits.
+        let runs = Arc::new(YtDlpRuns::default());
+        let asked = asked_for("p", 1);
+        let (_tell, answer) = tokio::sync::oneshot::channel();
+        let prefetch = prefetch_waits(&runs, fake_run(&started, handed.clone(), answer), &asked);
+        let second = unwanted.recv().await.unwrap();
+        asked.1.store(2, Ordering::Relaxed);
+        asked.0.lock().unwrap().play("p", 2);
+        assert!(prefetch.await.unwrap().unwrap_err().is::<ytdlp::Cancelled>());
+        let (_, never) = tokio::sync::oneshot::channel();
+        let play = play_waits(&runs, fake_run(&started, handed, never), &asked, 2);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(waiters(&runs), 1);
+        asked.1.store(3, Ordering::Relaxed);
+        assert!(play.await.unwrap().unwrap_err().is::<ytdlp::Cancelled>());
+        assert!(second());
+        assert_eq!(started.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn skipping_quickly_past_the_prefetched_song_stops_its_yt_dlp_run() {
+        // O plays, and "p" after it is prefetched; "p" is skipped to, then quickly past.
+        let runs = Arc::new(YtDlpRuns::default());
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asked = asked_for("p", 1);
+        let (handed, mut unwanted) = tokio::sync::mpsc::unbounded_channel();
+        let (_tell, answer) = tokio::sync::oneshot::channel();
+        let prefetch = prefetch_waits(&runs, fake_run(&started, handed.clone(), answer), &asked);
+        let unwanted = unwanted.recv().await.unwrap();
+        let (_, never) = tokio::sync::oneshot::channel();
+        let play = play_waits(&runs, fake_run(&started, handed, never), &asked, 2);
+        while waiters(&runs) < 2 {
+            tokio::task::yield_now().await;
+        }
+        // On to "q", before "p"'s prefetch has let go of it: no next prefetch is asked
+        // until "q" starts, and nothing else waits for it.
+        asked.1.store(3, Ordering::Relaxed);
+        let start = tokio::time::Instant::now();
+        assert!(play.await.unwrap().unwrap_err().is::<ytdlp::Cancelled>());
+        assert!(prefetch.await.unwrap().unwrap_err().is::<ytdlp::Cancelled>());
+        assert!(unwanted());
+        assert!(start.elapsed() < HANDOFF_GRACE);
+        assert_eq!(started.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn skipping_past_a_handed_over_song_before_its_play_waits_stops_its_yt_dlp_run() {
+        // "p"'s prefetch hands its run over to "p"'s play, which waits behind its own
+        // sources' head start, say: "p" is skipped past before it comes to the run.
+        let runs = Arc::new(YtDlpRuns::default());
+        let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asked = asked_for("p", 1);
+        let (handed, mut unwanted) = tokio::sync::mpsc::unbounded_channel();
+        let (_tell, answer) = tokio::sync::oneshot::channel();
+        let prefetch = prefetch_waits(&runs, fake_run(&started, handed, answer), &asked);
+        let unwanted = unwanted.recv().await.unwrap();
+        asked.1.store(2, Ordering::Relaxed);
+        asked.0.lock().unwrap().play("p", 2);
+        assert!(prefetch.await.unwrap().unwrap_err().is::<ytdlp::Cancelled>());
+        assert!(!unwanted());
+        // On to "q": the grace ends with it, with no time gone by.
+        asked.1.store(3, Ordering::Relaxed);
+        assert!(unwanted());
+        assert_eq!(started.load(Ordering::Relaxed), 1);
+    }
+
+    /// A shared failure still says what it was down its chain, as `unreachable` reads it.
+    #[tokio::test]
+    async fn a_failed_runs_error_still_says_it_was_offline_when_shared() {
+        // A connection refused: nothing listens there any more.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let refused = http.get(format!("http://127.0.0.1:{port}/")).send().await.unwrap_err();
+        assert!(refused.is_connect());
+        let e = Arc::new(anyhow::Error::from(refused));
+        let shared: anyhow::Error = RunFailed(e.clone()).into();
+        assert!(unreachable(&shared));
+        // It reads as the run's error does: nothing added, nothing twice.
+        assert_eq!(format!("{shared:#}"), format!("{:#}", *e));
+        // As are other errors' causes.
+        let io: anyhow::Error = RunFailed(Arc::new(anyhow::Error::from(std::io::Error::other("gone")).context("fetching"))).into();
+        assert!(io.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some()));
     }
 
     #[tokio::test(start_paused = true)]
@@ -6992,21 +7783,21 @@ mod own_source_tests {
     fn a_prefetch_is_moot_once_the_account_or_settings_change() {
         use std::sync::atomic::{AtomicBool, AtomicU64};
         let api = ytmapi::Api::new(&std::env::temp_dir().join("ytm-rs-prefetch-asked-as-test"));
-        let (generation, hq, backup) = (AtomicU64::new(1), AtomicBool::new(true), AtomicBool::new(false));
-        let asked = AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup));
-        assert_eq!(AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup)), asked);
+        let (generation, hq, backup, music_premium) = (AtomicU64::new(1), AtomicBool::new(true), AtomicBool::new(false), AtomicBool::new(false));
+        let asked = AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium));
+        assert_eq!(AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium)), asked);
 
         api.sign_out();
-        assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup)), asked, "another account's prefetch was kept");
-        let asked = AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup));
+        assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium)), asked, "another account's prefetch was kept");
+        let asked = AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium));
         hq.store(false, Ordering::Relaxed);
-        assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup)), asked, "a prefetch in the old quality was kept");
-        let asked = AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup));
+        assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium)), asked, "a prefetch in the old quality was kept");
+        let asked = AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium));
         backup.store(true, Ordering::Relaxed);
-        assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup)), asked, "a prefetch for the old stream was kept");
-        let asked = AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup));
+        assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium)), asked, "a prefetch for the old stream was kept");
+        let asked = AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium));
         generation.store(2, Ordering::Relaxed);
-        assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup)), asked, "a prefetch from before a skip was kept");
+        assert_ne!(AskedAs::read(&generation, &api, StreamSettings::read(&hq, &backup, &music_premium)), asked, "a prefetch from before a skip was kept");
 
         let head = Shared::new(1 << 20, 0, None, true, true);
         let prefetched: StreamSlot = Arc::new(std::sync::Mutex::new(Some(("v".to_owned(), head.clone()))));
