@@ -166,9 +166,19 @@ recognition, Sing and desktop notifications.
 
 ## Your own FLAC files (optional)
 
-Copy your FLAC files into a `hires` folder in the Pi's home folder (`/home/pi/hires`, in album folders such as `Artist - Album/Song.flac`) and restart the player. The Library page then has **My files**, and the files are added once to Settings > Connections > Audio sources.
+Copy your FLAC files into a `hires` folder in the Pi's home folder (`/home/pi/hires`, in album folders such as `Artist - Album/Song.flac`) and restart the player. The Library page then has **My files**, and the files are added once to Settings > Connections > Audio sources. To use other folders, set `AERI_LOCAL_MUSIC` in `aeri.env` (folders separated by `:`).
 
-When you play a song from YouTube Music that is also in your files (same title, same artist, length within a few seconds), the player uses your file instead. Songs YouTube Music does not have cannot be played this way yet. The bar under the song shows what is playing ("FLAC · 24-bit · 96 kHz"). To use other folders, set `AERI_LOCAL_MUSIC` in `aeri.env` (folders separated by `:`).
+**Playing them.** A song in My files plays as itself, with its album queued after it, its cover and tags from the file, and lyrics found by title and artist. It is liked as the YouTube Music song it matches (same title, same artist, length within a few seconds), found once in the background; if nothing matches, the like button stays empty.
+
+**From a YouTube Music search.** When the song you play is also in your files (same title, same artist, length within a few seconds), the player uses your file, and the title, artist, cover and like stay YouTube Music's. The badge under the song ("FLAC · 24-bit · 96 kHz") shows what plays. Click it to open **Audio quality**: your file, YouTube Music in Opus, or YouTube Music in AAC. The song goes on from the same second. In a jam everyone hears YouTube Music's recording, so the choice is left out there.
+
+**Bit-perfect.** With a USB sound card as the output, a FLAC file plays straight to the card at the file's own sample rate (`direct.rs`, see "Direct output" below). Open the Audio output menu in the player bar: **Bit-perfect** turns off crossfeed, equalizer, reverb, speed and normalization (and brings your settings back when switched off). It is shown only while a lossless song plays.
+
+**Other sources.** Settings > Connections > Audio sources takes the address of any source: a server that answers three GETs with JSON, `{address}/manifest.json` (its name), `{address}/search?q=` (the tracks it has for "title artist") and `{address}/stream/{id}` (the audio file, or a DASH manifest of FLAC). The one for My files is `http://127.0.0.1:8770`. Plain `http` is only taken from this Pi and the home network. The details are at the top of `src/sources.rs`.
+
+## The Pi as a speaker (optional)
+
+With `shairport-sync` installed (`sudo apt install shairport-sync`, and `sudo systemctl disable --now shairport-sync`, so that only the player starts it), Settings > Sound > **Raspi as a speaker** shows the Pi as an AirPlay speaker named "Raspi" on the network. Sound from the computer plays on the output picked in the player bar; picking another output moves it (the computer has to play again). While it is on, the sound card is the speaker's: the Pi's own player waits, and play, next and previous are refused. AirPlay is 16-bit 44.1 kHz, so FLAC files at higher rates are for the Pi's own player.
 
 ## Limits on a Pi 2
 

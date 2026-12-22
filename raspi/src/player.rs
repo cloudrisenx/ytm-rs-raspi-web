@@ -1496,7 +1496,9 @@ fn speaker_set(on: bool, output: &str) -> Result<(), String> {
 /// Pi fork: a file of My files (`local-N`) and the YouTube song it was matched to, for its like.
 static YT_OF: std::sync::LazyLock<std::sync::Mutex<HashMap<String, String>>> = std::sync::LazyLock::new(Default::default);
 /// The searches made to match a file: the query asked, and the file (id, title, first artist, length).
-static MATCHING: std::sync::LazyLock<std::sync::Mutex<HashMap<String, (String, String, String, Option<u32>)>>> = std::sync::LazyLock::new(Default::default);
+static MATCHING: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Wanted>>> = std::sync::LazyLock::new(Default::default);
+/// A file of My files (id, title, first artist, length).
+type Wanted = (String, String, String, Option<u32>);
 /// The files already matched, or tried: each is searched for once.
 static TRIED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
 
@@ -1520,6 +1522,42 @@ fn plain(s: &str) -> String {
 }
 
 impl Player {
+    /// A jam plays YouTube Music\'s recording for everyone: what plays here from the user's own files is
+    /// started again from where it is, as the YouTube song it matches (or skipped, with none), and the
+    /// files in the queue become their YouTube songs (or leave it).
+    pub(super) fn jam_yt_only(&mut self) {
+        let (from, position) = (self.queue.at, self.audio.status.position());
+        let from_source = self.audio.status.stream_info(self.generation).is_some_and(|i| matches!(i.origin, crate::quality::Origin::Source { .. }));
+        let (mut items, mut at, mut changed, mut gone) = (Vec::new(), 0, false, false);
+        for (i, t) in std::mem::take(&mut self.queue.items).into_iter().enumerate() {
+            let kept = if t.id.starts_with("local-") {
+                let yt = rate_id(&t.id);
+                changed |= i == from;
+                self.known.get(&yt).filter(|_| yt != t.id).cloned()
+            } else {
+                Some(t)
+            };
+            gone |= i == from && kept.is_none();
+            let present = kept.is_some();
+            items.extend(kept);
+            if i == from {
+                at = if present { items.len() - 1 } else { items.len() };
+            }
+        }
+        self.queue.at = at.min(items.len().saturating_sub(1));
+        self.queue.items = items;
+        if self.paused || self.queue.items.is_empty() {
+            return;
+        }
+        let Some(id) = self.queue.current().map(|t| t.id.clone()) else { return };
+        if gone {
+            self.start(Duration::ZERO);
+        } else if changed || from_source {
+            crate::backend::force_codec(&id, true);
+            self.start(position);
+        }
+    }
+
     /// Asks YouTube Music once for the song a file of My files is (title, artist), to like it there.
     pub(super) fn match_local(&mut self, track: &Track) {
         if !self.backend.signed_in_now() || !TRIED.lock().unwrap().insert(track.id.clone()) {

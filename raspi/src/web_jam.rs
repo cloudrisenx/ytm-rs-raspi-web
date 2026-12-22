@@ -104,6 +104,7 @@ impl Player {
         let name = if name.is_empty() { "Raspberry Pi".to_owned() } else { name };
         self.radio = None;
         self.jam = Room { created: create, adding: true, load_ms: 800, conn: Some(Jam::start(&self.backend, code, create, name)), ..Default::default() };
+        self.jam_yt_only();
     }
 
     /// The host's leaving ends the room. What plays here carries on.
