@@ -1029,6 +1029,8 @@ async function outputs(change) {
       $("output").replaceChildren(...data.list.map((o) => new Option(o.kind === "local" ? o.name : o.name + " (" + o.kind + ")", o.key, false, o.key === data.current)));
       if (data.current && !data.list.some((o) => o.key === data.current)) $("output").append(new Option("Saved speaker (not found yet)", data.current, true, true));
     }
+    const now = data.list.find((o) => o.key === data.current) || data.list[0];
+    $("bar-output").title = "Audio output: " + now.name;
     $("output-state").textContent = data.state === "connecting" ? "Connecting…" : data.state === "failed" ? data.error : "";
     $("speaker-search").checked = data.search;
     $("remote-on").checked = data.remote;
@@ -1416,6 +1418,37 @@ $("lyric-offset").addEventListener("click", () => setLyrics({ reset: true }));
 for (const name of ["roman", "trans"]) {
   $("lyric-" + name).addEventListener("click", () => setLyrics({ [name]: $("lyric-" + name).getAttribute("aria-pressed") !== "true" }));
 }
+// The footer's speaker button: the same list as Settings, in the popup menu.
+function barOutput(data) {
+  const now = data.list.find((o) => o.key === data.current) || data.list[0];
+  $("bar-output").title = "Audio output: " + now.name;
+}
+api("outputs").then(barOutput, () => {});
+$("bar-output").addEventListener("click", async () => {
+  try {
+    const data = await api("outputs");
+    barOutput(data);
+    menu("Audio output", data.list.map((o) => {
+      const button = node("button", "choice", o.kind === "local" ? o.name : o.name + " (" + o.kind + ")");
+      button.type = "button";
+      button.setAttribute("aria-pressed", String(o.key === data.current));
+      button.addEventListener("click", () => {
+        $("menu").close();
+        outputs({ output: o.key });
+        $("bar-output").title = "Audio output: " + o.name;
+      });
+      return button;
+    }));
+    // Above the player bar, its right edge on the button: the bar stays in view.
+    const box = $("bar-output").getBoundingClientRect(), pop = $("menu");
+    if (!phone.matches) {
+      pop.style.top = Math.max(8, box.top - pop.offsetHeight - 8) + "px";
+      pop.style.left = Math.max(8, Math.min(box.right - pop.offsetWidth, innerWidth - pop.offsetWidth - 8)) + "px";
+    }
+  } catch (error) {
+    say(error.message, 8000);
+  }
+});
 $("output").addEventListener("change", () => outputs({ output: $("output").value }));
 $("speaker-search").addEventListener("change", () => outputs({ search: $("speaker-search").checked }));
 $("remote-on").addEventListener("change", () => outputs({ remote: $("remote-on").checked }));

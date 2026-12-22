@@ -4338,18 +4338,6 @@ impl Backend {
         }
     }
 
-    /// Whether a Google account is signed in (headless.rs; the interface hears `Resp::LoggedIn`).
-    #[cfg(not(feature = "gui"))]
-    pub fn signed_in_now(&self) -> bool {
-        self.api.account().is_some()
-    }
-
-    /// The sign-in's epoch, for requests that carry it (headless.rs).
-    #[cfg(not(feature = "gui"))]
-    pub fn epoch(&self) -> u64 {
-        self.api.epoch()
-    }
-
     /// Webview profile used by the sign-in window.
     pub fn login_profile(&self) -> PathBuf {
         self.data_dir.join("webview")
@@ -4493,18 +4481,10 @@ impl Backend {
     }
 }
 
-static HISTORY_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether plays go to the account's history. Only the player without a screen turns it off.
-#[allow(dead_code)]
-pub(crate) fn set_reports_plays(on: bool) {
-    HISTORY_OFF.store(!on, Ordering::Relaxed);
-}
-
 /// Test instances (`YTM_BACKGROUND`) keep plays out of the account's history unless
 /// `YTM_REPORT_PLAYS` is set.
 pub(crate) fn reports_plays() -> bool {
-    !HISTORY_OFF.load(Ordering::Relaxed) && (std::env::var_os("YTM_BACKGROUND").is_none() || std::env::var_os("YTM_REPORT_PLAYS").is_some())
+    std::env::var_os("YTM_BACKGROUND").is_none() || std::env::var_os("YTM_REPORT_PLAYS").is_some()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -1,0 +1,395 @@
+diff --git a/src/audio.rs b/raspi/src/audio.rs
+index f07ec88..88f0cf1 100644
+--- a/src/audio.rs
++++ b/raspi/src/audio.rs
+@@ -17,12 +17,19 @@ use crate::stream::{self, Shared};
+ 
+ pub use crate::stream::TrackDecoder;
+ 
++#[path = "../../src/audio/eq.rs"]
+ pub mod eq;
++#[path = "improve.rs"]
+ mod improve;
++#[path = "../../src/audio/limiter.rs"]
+ pub mod limiter;
++#[path = "../../src/audio/reverb.rs"]
+ pub mod reverb;
++#[path = "../../src/audio/spectrum.rs"]
+ pub mod spectrum;
++#[path = "../../src/audio/stereo.rs"]
+ pub mod stereo;
++#[path = "../../src/audio/tempo.rs"]
+ pub mod tempo;
+ 
+ pub use improve::Better;
+@@ -1196,6 +1203,38 @@ fn slider_gain(status: &AudioStatus, v: f32) -> f32 {
+     if status.log_volume.load(Ordering::Relaxed) { v.powi(3) } else { v }
+ }
+ 
++/// An output with 145 ms of buffer (two periods), for a small board that underruns on less;
++/// more would make pause and volume feel late. The device's default format, else any
++/// it takes at that rate. `None` leaves it to the usual opening.
++#[cfg(not(feature = "gui"))]
++fn open_deep_sink<E: FnMut(rodio::cpal::Error) + Send + Clone + 'static>(device: &rodio::cpal::Device, rate: u32, on_error: E) -> Option<MixerDeviceSink> {
++    use rodio::cpal::traits::DeviceTrait;
++    let default = device.default_output_config().ok()?;
++    let others = device.supported_output_configs().ok()?.filter_map(move |range| range.try_with_sample_rate(rate));
++    // The deepest format first: a 24-bit song on a card that lists 16-bit first would lose 8 bits.
++    let mut configs: Vec<_> = std::iter::once(default).chain(others).filter(|c| c.sample_rate() == rate).collect();
++    // Stereo before mono, whole numbers before floats (a card takes those without conversion).
++    configs.sort_by_key(|c| (std::cmp::Reverse(c.channels().min(2)), c.sample_format().is_float(), std::cmp::Reverse(c.sample_format().sample_size())));
++    configs.into_iter().find_map(|config| {
++        let channels = std::num::NonZero::new(output_channels(config.channels()))?;
++        DeviceSinkBuilder::from_device(device.clone())
++            .ok()?
++            .with_supported_config(&config)
++            .with_channels(channels)
++            .with_buffer_size(rodio::cpal::BufferSize::Fixed(rate * 145 / 2000))
++            .with_error_callback(on_error.clone())
++            .open_stream()
++            .ok()
++    })
++}
++
++/// Pi fork: the rates (lowest, highest) the device takes as they are, without the system resampling.
++#[cfg(not(feature = "gui"))]
++fn rate_ranges(device: &rodio::cpal::Device) -> Vec<(u32, u32)> {
++    use rodio::cpal::traits::DeviceTrait;
++    device.supported_output_configs().map(|r| r.map(|c| (c.min_sample_rate(), c.max_sample_rate())).collect()).unwrap_or_default()
++}
++
+ /// The level volume normalization brings songs to.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+ pub enum Normalize {
+@@ -1308,6 +1347,13 @@ struct Output {
+     /// Set by the device's error callback.
+     lost: Arc<AtomicBool>,
+     checked: Instant,
++    /// Pi fork: the rate our mixer, and the device when it takes it, runs at: the playing song's own
++    /// where the sound card has it (`retune`), else what the device defaults to.
++    #[cfg_attr(feature = "gui", allow(dead_code))]
++    rate: std::num::NonZero<u32>,
++    /// Pi fork: the rates the device takes, asked when it was let go: an open `hw:` device can't be asked.
++    #[cfg_attr(feature = "gui", allow(dead_code))]
++    ranges: Vec<(u32, u32)>,
+ }
+ 
+ /// How many channels to open an output device with, given what it defaults to: stereo at
+@@ -1344,6 +1390,8 @@ impl Output {
+             destination,
+             lost,
+             checked: Instant::now(),
++            rate,
++            ranges: Vec::new(),
+         };
+         (output, found)
+     }
+@@ -1366,6 +1414,34 @@ impl Output {
+         self.connecting = None;
+     }
+ 
++    /// Pi fork (raspi/patches/audio-output-rate.patch): a sound card that takes the song's own rate gets it, the mixer rebuilt at that rate, so
++    /// the song isn't resampled on the way (a 44.1 kHz file on a card that defaults to 48).
++    /// `None`: nothing to do (the rate's the same, a speaker plays, or the card doesn't take
++    /// it). `Some(false)`: the card didn't open again. The caller makes sure no song still
++    /// sounds from the old mixer, and makes a new player.
++    #[cfg(not(feature = "gui"))]
++    fn retune(&mut self, rate: std::num::NonZero<u32>, tx: Sender<AudioCmd>, status: &AudioStatus) -> Option<bool> {
++        if rate == self.rate || self.sink.is_none() || self.remote.is_some() || !self.ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&rate.get())) {
++            return None;
++        }
++        self.close();
++        let Some(old) = self.take_source() else { return Some(false) };
++        let channels = rodio::Source::channels(&old);
++        drop(old);
++        let (mixer, source) = rodio::mixer::mixer(channels, rate);
++        self.mixer = mixer;
++        *self.slot.lock().unwrap() = Some(source);
++        self.rate = rate;
++        log::info!("audio: output rate {rate} Hz, the song's own");
++        Some(self.open(tx, status))
++    }
++
++    /// Pi fork: a USB sound card opened direct (`hw:`) stays open while nothing plays, streaming
++    /// silence. Closed, many DACs hiss or hum through the speakers; open, they are quiet.
++    fn keeps_open(&self) -> bool {
++        card(&self.destination).is_some_and(|c| c.starts_with("alsa:hw:") && !c.contains("CARD=Headphones") && !c.contains("vc4hdmi"))
++    }
++
+     /// Whether the speakers in use pause themselves: see `destination::Stream::pauses`.
+     fn pauses(&self) -> bool {
+         self.remote.as_ref().is_some_and(destination::Stream::pauses)
+@@ -1513,6 +1589,10 @@ impl Output {
+             return false;
+         };
+         let id = device_id(&device);
++        #[cfg(not(feature = "gui"))]
++        {
++            self.ranges = rate_ranges(&device);
++        }
+         // One that plays on is only logged, and not each time: a buffer can come late many
+         // times a second.
+         let mut glitch: Option<(Instant, u32)> = None;
+@@ -1537,7 +1617,16 @@ impl Output {
+         let default_channels = device.default_output_config().map(|c| c.channels()).unwrap_or(2);
+         let wanted = output_channels(default_channels);
+         let capped = wanted != default_channels;
+-        let stereo_sink = if capped {
++        #[cfg(not(feature = "gui"))]
++        let default_rate = device.default_output_config().ok().map(|c| c.sample_rate());
++        #[cfg(not(feature = "gui"))]
++        let deep_sink = open_deep_sink(&device, self.rate.get(), on_error.clone())
++            .or_else(|| default_rate.filter(|&r| r != self.rate.get()).and_then(|r| open_deep_sink(&device, r, on_error.clone())));
++        #[cfg(feature = "gui")]
++        let deep_sink: Option<MixerDeviceSink> = None;
++        let stereo_sink = if deep_sink.is_some() {
++            deep_sink
++        } else if capped {
+             std::num::NonZero::new(wanted)
+                 .and_then(|n| DeviceSinkBuilder::from_device(device.clone()).ok().map(|b| b.with_channels(n)))
+                 .and_then(|b| b.with_error_callback(on_error.clone()).open_sink_or_fallback().ok())
+@@ -1573,7 +1662,8 @@ impl Output {
+         // limiter's lookahead.
+         let rate = sink.config().sample_rate().get().max(1);
+         let buffer_ms = match sink.config().buffer_size() {
+-            rodio::cpal::BufferSize::Fixed(n) => *n as u64 * 1000 / rate as u64,
++            // Without a screen this is ALSA, whose ring cpal makes two periods of `n`.
++            rodio::cpal::BufferSize::Fixed(n) => *n as u64 * if cfg!(feature = "gui") { 1 } else { 2 } * 1000 / rate as u64,
+             rodio::cpal::BufferSize::Default => 0,
+         };
+         status.latency_ms.store((buffer_ms + 10) as u32 + limiter::LOOKAHEAD_MS, Ordering::Relaxed);
+@@ -2091,6 +2181,10 @@ fn run(
+         let _ = events.send(AudioEvent::Error(crate::tr!("audio-no-device").to_owned()));
+         wake();
+     }
++    // Pi fork: the card that hisses when closed is opened at once, not with the first song.
++    if found && output.keeps_open() && !output.open(tx.clone(), &status) {
++        log::warn!("audio: couldn't open the output device at start");
++    }
+     let mut player = Player::connect_new(&output.mixer);
+     player.set_volume(slider_gain(&status, volume));
+     // The playing source's fade-out and normalization controls (see `Meter`).
+@@ -2195,6 +2289,7 @@ fn run(
+             _ if sleep_rise.is_some() => Duration::from_millis(10),
+             _ if preview.is_some() || !leaving.is_empty() => Duration::from_millis(50),
+             None => Duration::from_millis(100),
++            Some(_) if output.keeps_open() && output.is_open() => Duration::from_secs(3600),
+             Some(since) if output.is_open() => IDLE_CLOSE.saturating_sub(since.elapsed()).max(Duration::from_millis(10)),
+             Some(_) => Duration::from_secs(3600),
+         };
+@@ -2223,6 +2318,16 @@ fn run(
+                     wake();
+                 }
+                 clear_queued(&mut queued, &mut prepare_sent, true);
++                // Not while another song still sounds (a crossfade): its players are on this mixer.
++                #[cfg(not(feature = "gui"))]
++                if fading.iter().all(|f| f.player.empty())
++                    && leaving.is_empty()
++                    && let Some(rate) = std::num::NonZero::new(rodio::Source::sample_rate(&decoder).get())
++                    && output.retune(rate, tx.clone(), &status) == Some(false)
++                {
++                    let _ = events.send(AudioEvent::Error(crate::tr!("audio-no-device").to_owned()));
++                    wake();
++                }
+                 clear(&mut player, &output);
+                 // A song asked for while paused plays. What was fading out under the paused
+                 // one goes, rather than come back up.
+@@ -2776,6 +2881,11 @@ fn run(
+                         let _ = tx.send(AudioCmd::Seek(at));
+                     }
+                 }
++                // Pi fork: the card that hisses when closed opens as soon as it is picked (at start
++                // too, when the saved choice arrives), not with the next song.
++                if output.keeps_open() && !output.is_open() {
++                    output.open(tx.clone(), &status);
++                }
+             }
+             Ok(AudioCmd::Connected { attempt, name, kind, session }) => {
+                 if output.handshake.as_ref().is_some_and(|(_, a)| *a == attempt) {
+@@ -2927,7 +3037,7 @@ fn run(
+         // Let go of the device once nothing has played for a while; playing opens it again.
+         if ((current != 0 || !fading.is_empty()) && !player.is_paused()) || preview.is_some() || !leaving.is_empty() {
+             idle_since = None;
+-        } else if idle_since.get_or_insert_with(Instant::now).elapsed() >= IDLE_CLOSE && output.is_open() {
++        } else if idle_since.get_or_insert_with(Instant::now).elapsed() >= IDLE_CLOSE && output.is_open() && !output.keeps_open() {
+             log::info!("audio: nothing playing, letting go of the output device");
+             output.close();
+             output.device = None;
+@@ -3483,7 +3593,7 @@ mod tests {
+         assert_eq!(status.stream_info(3), None);
+         assert_eq!(status.stream_info(4), None);
+         // A podcast's file called .mp3 that its decoder found to be FLAC: shown as what it is.
+-        let data = include_bytes!("testdata/ramp-16-44.flac");
++        let data = include_bytes!("../../src/testdata/ramp-16-44.flac");
+         let episode = Shared::feed(data.len() as u64, 600, false);
+         episode.set_info(StreamInfo::new(Codec::Mp3, None, Some(128), Origin::Podcast));
+         episode.put_for_test(0, bytes::Bytes::from_static(data));
+@@ -3807,7 +3917,7 @@ mod tests {
+         use std::num::NonZero;
+         let (mixer, source) = rodio::mixer::mixer(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap());
+         // Let go of while paused: nothing pulls the mixer.
+-        let output = Output { mixer, slot: Arc::new(std::sync::Mutex::new(Some(source))), sink: None, remote: None, connecting: None, handshake: None, remote_retry: true, notice: None, speaker_level: None, device: None, destination: Destination::default(), lost: Default::default(), checked: Instant::now() };
++        let output = Output { mixer, slot: Arc::new(std::sync::Mutex::new(Some(source))), sink: None, remote: None, connecting: None, handshake: None, remote_retry: true, notice: None, speaker_level: None, device: None, destination: Destination::default(), lost: Default::default(), checked: Instant::now(), rate: std::num::NonZero::new(48_000).unwrap(), ranges: Vec::new() };
+         let mut player = Player::connect_new(&output.mixer);
+         player.set_volume(0.5);
+         player.append(rodio::buffer::SamplesBuffer::new(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap(), vec![0.0; 96_000]));
+@@ -3825,7 +3935,7 @@ mod tests {
+         use std::num::NonZero;
+         let (mixer, source) = rodio::mixer::mixer(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap());
+         // Playing, through a device that stopped pulling before it reported itself gone.
+-        let output = Output { mixer, slot: Arc::new(std::sync::Mutex::new(None)), sink: None, remote: None, connecting: None, handshake: None, remote_retry: true, notice: None, speaker_level: None, device: None, destination: Destination::default(), lost: Default::default(), checked: Instant::now() };
++        let output = Output { mixer, slot: Arc::new(std::sync::Mutex::new(None)), sink: None, remote: None, connecting: None, handshake: None, remote_retry: true, notice: None, speaker_level: None, device: None, destination: Destination::default(), lost: Default::default(), checked: Instant::now(), rate: std::num::NonZero::new(48_000).unwrap(), ranges: Vec::new() };
+         let mut player = Player::connect_new(&output.mixer);
+         player.set_volume(0.25);
+         player.append(rodio::buffer::SamplesBuffer::new(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap(), vec![0.5; 96_000]));
+diff --git a/src/backend.rs b/raspi/src/backend.rs
+index 511e491..85be67d 100644
+--- a/src/backend.rs
++++ b/raspi/src/backend.rs
+@@ -4338,6 +4338,18 @@ impl Backend {
+         }
+     }
+ 
++    /// Whether a Google account is signed in (headless.rs; the interface hears `Resp::LoggedIn`).
++    #[cfg(not(feature = "gui"))]
++    pub fn signed_in_now(&self) -> bool {
++        self.api.account().is_some()
++    }
++
++    /// The sign-in's epoch, for requests that carry it (headless.rs).
++    #[cfg(not(feature = "gui"))]
++    pub fn epoch(&self) -> u64 {
++        self.api.epoch()
++    }
++
+     /// Webview profile used by the sign-in window.
+     pub fn login_profile(&self) -> PathBuf {
+         self.data_dir.join("webview")
+@@ -4481,10 +4493,18 @@ impl Backend {
+     }
+ }
+ 
++static HISTORY_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// Whether plays go to the account's history. Only the player without a screen turns it off.
++#[allow(dead_code)]
++pub(crate) fn set_reports_plays(on: bool) {
++    HISTORY_OFF.store(!on, Ordering::Relaxed);
++}
++
+ /// Test instances (`YTM_BACKGROUND`) keep plays out of the account's history unless
+ /// `YTM_REPORT_PLAYS` is set.
+ pub(crate) fn reports_plays() -> bool {
+-    std::env::var_os("YTM_BACKGROUND").is_none() || std::env::var_os("YTM_REPORT_PLAYS").is_some()
++    !HISTORY_OFF.load(Ordering::Relaxed) && (std::env::var_os("YTM_BACKGROUND").is_none() || std::env::var_os("YTM_REPORT_PLAYS").is_some())
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq)]
+@@ -6626,7 +6646,7 @@ mod own_source_tests {
+         Song { title: "Blue Monday".into(), artists: vec!["New Order".into()], duration: secs }
+     }
+ 
+-    const FLAC: &[u8] = include_bytes!("testdata/ramp-16-44.flac");
++    const FLAC: &[u8] = include_bytes!("../../src/testdata/ramp-16-44.flac");
+ 
+     /// A mono 24-bit 48 kHz WAV whose sample `n` is `n % 1000` steps up from silence.
+     fn wav(frames: i32) -> Vec<u8> {
+diff --git a/src/downloads.rs b/raspi/src/downloads.rs
+index df9d5c9..c553478 100644
+--- a/src/downloads.rs
++++ b/raspi/src/downloads.rs
+@@ -27,6 +27,7 @@ use crate::lyrics::{LyricsSet, Provider};
+ use crate::model::Track;
+ use crate::stream::Shared;
+ 
++#[path = "../../src/downloads/moving.rs"]
+ mod moving;
+ pub use moving::{Moved, Offer};
+ 
+@@ -593,6 +594,7 @@ fn retime_settled(video_id: &str, wait: impl FnOnce()) -> bool {
+ }
+ 
+ /// Ask for a new folder (the system picker, on its own thread).
++#[cfg(feature = "gui")]
+ pub fn pick_folder(ctx: &egui::Context) {
+     let ctx = ctx.clone();
+     std::thread::spawn(move || {
+@@ -3086,12 +3088,12 @@ mod tests {
+     }
+ 
+     /// 1.01 s of stereo Opus in WebM, as YouTube sends it (see `opus::tests`).
+-    const OPUS_WEBM: &[u8] = include_bytes!("testdata/opus.webm");
++    const OPUS_WEBM: &[u8] = include_bytes!("../../src/testdata/opus.webm");
+ 
+     /// Files as one of the user's sources may give them.
+-    const SOURCE_FLAC: &[u8] = include_bytes!("testdata/ramp-24-96.flac");
+-    const SOURCE_ALAC: &[u8] = include_bytes!("testdata/ramp-24-48.m4a");
+-    const SOURCE_OGG_FLAC: &[u8] = include_bytes!("testdata/flac-16-44.oga");
++    const SOURCE_FLAC: &[u8] = include_bytes!("../../src/testdata/ramp-24-96.flac");
++    const SOURCE_ALAC: &[u8] = include_bytes!("../../src/testdata/ramp-24-48.m4a");
++    const SOURCE_OGG_FLAC: &[u8] = include_bytes!("../../src/testdata/flac-16-44.oga");
+ 
+     /// Half a second of 16-bit 48 kHz stereo in a WAV: its samples, and the notes a file
+     /// may come with: what made it, with an address in it, what a broadcaster and a
+diff --git a/src/lastfm.rs b/raspi/src/lastfm.rs
+index 65e2c0f..c4d68ad 100644
+--- a/src/lastfm.rs
++++ b/raspi/src/lastfm.rs
+@@ -149,10 +149,15 @@ fn is_current(st: &State, session: &Arc<Session>) -> bool {
+ /// Ask the user to allow ytm-rs on last.fm (in their browser) and wait until they do.
+ /// Returns the account name.
+ pub async fn sign_in(http: &reqwest::Client) -> anyhow::Result<String> {
++    sign_in_with(http, open_browser).await
++}
++
++/// As [`sign_in`], with `open` showing the listener the page to allow it on.
++pub async fn sign_in_with(http: &reqwest::Client, open: impl FnOnce(&str)) -> anyhow::Result<String> {
+     let token = call(http, "auth.getToken", &[], None, false).await?;
+     let token = token["token"].as_str().ok_or_else(|| anyhow::anyhow!("no token from Last.fm"))?.to_owned();
+     let (key, _) = api()?;
+-    open_browser(&format!("https://www.last.fm/api/auth/?api_key={key}&token={token}"));
++    open(&format!("https://www.last.fm/api/auth/?api_key={key}&token={token}"));
+     let t0 = std::time::Instant::now();
+     loop {
+         tokio::time::sleep(Duration::from_secs(3)).await;
+diff --git a/src/playlist_export.rs b/raspi/src/playlist_export.rs
+index 7025ade..68a3fc0 100644
+--- a/src/playlist_export.rs
++++ b/raspi/src/playlist_export.rs
+@@ -16,6 +16,12 @@ pub(crate) enum Format {
+ }
+ 
+ impl Format {
++    #[cfg(not(feature = "gui"))]
++    pub(crate) fn pick_path(self, _title: &str) -> anyhow::Result<Option<PathBuf>> {
++        anyhow::bail!("no file dialog without a screen")
++    }
++
++    #[cfg(feature = "gui")]
+     pub(crate) fn pick_path(self, title: &str) -> anyhow::Result<Option<PathBuf>> {
+         let (label, extension) = match self {
+             Self::Csv => ("CSV", "csv"),
+diff --git a/src/proxy.rs b/raspi/src/proxy.rs
+index 044ad29..e1152cd 100644
+--- a/src/proxy.rs
++++ b/raspi/src/proxy.rs
+@@ -422,6 +422,7 @@ async fn relay_one(client: &mut TcpStream) -> anyhow::Result<()> {
+ /// authenticated proxy asks for it in the window.) WebKitGTK goes by the desktop's
+ /// proxy settings, which outside GNOME and KDE are usually none: it's told whichever
+ /// proxy is in effect. `unbound`: no device-bound sessions (see `login::run`).
++#[cfg(feature = "gui")]
+ pub fn webview(b: wry::WebViewBuilder<'_>, unbound: bool) -> wry::WebViewBuilder<'_> {
+     #[cfg(windows)]
+     {
+diff --git a/src/audio/improve.rs b/raspi/src/improve.rs
+index 0c2a452..0f13a33 100644
+--- a/src/audio/improve.rs
++++ b/raspi/src/improve.rs
+@@ -16,6 +16,7 @@
+ use super::*;
+ use crate::quality::{Origin, StreamInfo};
+ 
++#[path = "../../src/audio/improve/align.rs"]
+ mod align;
+ 
+ /// A better stream of the song playing as `generation` (`AudioCmd::Improve`), handed back

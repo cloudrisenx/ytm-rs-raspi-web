@@ -12,6 +12,8 @@ mod autostart;
 mod fullscreen;
 mod dash;
 mod hls;
+// Pi fork: a copy kept in raspi/ (see raspi/README.md).
+#[path = "../raspi/src/proxy.rs"]
 mod proxy;
 mod quality;
 mod renderer;
@@ -19,9 +21,13 @@ mod rtss;
 mod airplay;
 mod chromecast;
 mod art;
+// Pi fork: audio.rs with the output-rate change, a copy kept in raspi/ (see raspi/README.md).
+#[path = "../raspi/src/audio.rs"]
 mod audio;
 mod awake;
 mod backdrop;
+// Pi fork: a copy kept in raspi/ (see raspi/README.md).
+#[path = "../raspi/src/backend.rs"]
 mod backend;
 mod bidi;
 mod audio_cache;
@@ -31,6 +37,8 @@ mod deeplink;
 mod destination;
 mod discord;
 mod elsewhere;
+// Pi fork: a copy kept in raspi/ (see raspi/README.md).
+#[path = "../raspi/src/downloads.rs"]
 mod downloads;
 mod images;
 mod jam;
@@ -39,6 +47,8 @@ mod jsc;
 mod heatmap;
 mod history;
 mod hook;
+// Pi fork: a copy kept in raspi/ (see raspi/README.md).
+#[path = "../raspi/src/lastfm.rs"]
 mod lastfm;
 mod scrobble_store;
 #[cfg(test)]
@@ -57,6 +67,8 @@ mod notify;
 mod occluded;
 mod open;
 mod opus;
+// Pi fork: a copy kept in raspi/ (see raspi/README.md).
+#[path = "../raspi/src/playlist_export.rs"]
 mod playlist_export;
 mod preset;
 mod recognize;

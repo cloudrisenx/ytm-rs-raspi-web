@@ -108,7 +108,22 @@ impl Player {
         }) {
             // Without a screen that says it takes sound, HDMI only fails: leave it out.
             if !is_hdmi(&card.id) || hdmi_screen() {
-                list.push(json!({ "key": card.id, "name": card.name, "kind": "local" }));
+                // The direct device skips ALSA's plug layer: the bit-perfect one. A picked
+                // hw device replaces its sysdefault above, so list both from the card name.
+                let name = short(card.name.trim_end_matches(" (direct)"));
+                let direct = card.id.strip_prefix("alsa:hw:CARD=").and_then(|r| r.strip_suffix(",DEV=0"));
+                if let Some(rest) = direct.or_else(|| card.id.strip_prefix("alsa:sysdefault:CARD=")) {
+                    // A USB card behind ALSA's mixer (dmix) fails to open on some DACs and leaves the
+                    // player stuck: only the built-in jack keeps both, a USB card is listed direct.
+                    if rest == "Headphones" {
+                        list.push(json!({ "key": format!("alsa:sysdefault:CARD={rest}"), "name": name, "kind": "local" }));
+                        list.push(json!({ "key": format!("alsa:hw:CARD={rest},DEV=0"), "name": format!("{name} (direct)"), "kind": "local" }));
+                    } else {
+                        list.push(json!({ "key": format!("alsa:hw:CARD={rest},DEV=0"), "name": name, "kind": "local" }));
+                    }
+                } else {
+                    list.push(json!({ "key": card.id, "name": card.name, "kind": "local" }));
+                }
             }
         }
         if saved.search {
@@ -300,5 +315,13 @@ fn word(rating: Option<bool>) -> &'static str {
         Some(true) => "like",
         Some(false) => "dislike",
         None => "none",
+    }
+}
+
+/// "bcm2835 Headphones, bcm2835 Headphones" is one name said twice.
+fn short(name: &str) -> String {
+    match name.split_once(", ") {
+        Some((a, b)) if a == b => a.to_owned(),
+        _ => name.to_owned(),
     }
 }

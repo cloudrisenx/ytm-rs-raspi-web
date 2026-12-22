@@ -223,6 +223,10 @@ Changes to ytm-rs's own files: `Cargo.toml` and `Cargo.lock` (the `headless` fea
 
 ## Bit-perfect output (USB DAC)
 
-With a sound card that takes the song's own sample rate (a USB DAC opened as `hw:`, picked in Settings), the player opens it at that rate (44.1, 48, 96 kHz ...) and in the deepest format it lists, so the song is not resampled. It is the only change outside `raspi/`: [`patches/audio-output-rate.patch`](patches/audio-output-rate.patch) against `src/audio.rs`. After merging a newer ytm-rs, `git apply raspi/patches/audio-output-rate.patch` shows whether it still fits.
+With a sound card that takes the song's own sample rate (a USB DAC opened as `hw:`), the player opens it at that rate (44.1, 48, 96 kHz ...) and in the deepest stereo whole-number format it lists, so the song is not resampled. Pick the card with the speaker button in the player bar (above the volume): the built-in jack is listed twice (through ALSA and direct), a USB card once, direct. A USB card behind ALSA's mixer (`dmix`) can fail to open and leave the player stuck, so it is not offered.
+
+Nothing in `src/` is changed for the Pi except the file `src/headless.rs` (the Pi's own entry point, not in upstream). The few core files the Pi needs changed are copies kept here, in [`src/`](src): `audio.rs` and `improve.rs` (the output rate and the card kept open), `backend.rs`, `downloads.rs`, `lastfm.rs`, `playlist_export.rs` and `proxy.rs` (small edits for a build without a screen). `src/headless.rs` points its `mod` lines at them with `#[path]`. After merging a newer ytm-rs, `diff src/audio.rs raspi/src/audio.rs` (and the same for each) shows what a copy changes; carry the upstream edits into the copy. All the differences are also saved in [`patches/pi-fork-core.patch`](patches/pi-fork-core.patch).
+
+A USB card opened direct stays open while nothing plays (opened at start, and not let go after 30 seconds), streaming silence: many DACs hiss or hum through the speakers when the stream is closed. The cost is a little CPU and a card that never sleeps. The built-in jack and HDMI are let go as before.
 
 Limits: a song that follows the last without a gap, or a crossfade, keeps the earlier rate (resampled); a change of rate reopens the card, so there is a short pause. Volume under 100 %, volume normalization and the equalizer still change the samples.

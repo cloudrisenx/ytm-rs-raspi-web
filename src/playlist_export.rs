@@ -16,12 +16,6 @@ pub(crate) enum Format {
 }
 
 impl Format {
-    #[cfg(not(feature = "gui"))]
-    pub(crate) fn pick_path(self, _title: &str) -> anyhow::Result<Option<PathBuf>> {
-        anyhow::bail!("no file dialog without a screen")
-    }
-
-    #[cfg(feature = "gui")]
     pub(crate) fn pick_path(self, title: &str) -> anyhow::Result<Option<PathBuf>> {
         let (label, extension) = match self {
             Self::Csv => ("CSV", "csv"),
