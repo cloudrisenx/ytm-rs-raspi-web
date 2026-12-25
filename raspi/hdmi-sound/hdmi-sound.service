@@ -1,0 +1,11 @@
+[Unit]
+Description=Sound over HDMI for a TV that doesn't tell what it is
+Before=aeri-kiosk-native.service aeri-kiosk-vnc.service
+
+[Service]
+ExecStart=/bin/sh /usr/local/lib/hdmi-sound/hdmi-sound.sh
+Restart=on-failure
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
