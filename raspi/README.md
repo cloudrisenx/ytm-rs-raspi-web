@@ -1,7 +1,7 @@
 # Music RasPi on a Raspberry Pi, without a screen
 
-ytm-rs running on a Raspberry Pi: music plays from the 3.5 mm jack, and you control it
-from a web page on your phone or computer on the same network.
+ytm-rs running on a Raspberry Pi: music plays from the 3.5 mm jack, a USB sound card or
+HDMI, and you control it from a web page on your phone or computer on the same network.
 
 Tested on a Raspberry Pi 2B+ (armv7l) with Raspbian 13 (trixie).
 
@@ -11,7 +11,8 @@ real accounts and devices, so check it yourself before you rely on it.
 
 ## What you need
 
-- A Pi with ALSA (`libasound2`, included in Raspberry Pi OS) and a speaker on the audio jack.
+- A Pi with ALSA (`libasound2`, included in Raspberry Pi OS) and something to hear it on: a speaker on the
+  audio jack, a USB sound card, or a TV on HDMI.
 - Docker on your computer, to build the program. Nothing is built on the Pi.
 
 ## Build (on your computer, in the project folder)
@@ -91,7 +92,12 @@ ssh -t pi@PI-ADDRESS "chmod +x aeri-headless.new && mv aeri-headless.new aeri-he
 
 ## Show it on a screen (optional)
 
-The dashboard can fill a screen plugged into the Pi's HDMI port (a kiosk, in Chromium).
+The dashboard can fill a screen plugged into the Pi's HDMI port (a kiosk). There are two:
+
+- [`kiosk/`](kiosk/README.md): a small program of its own, without a browser. Use this one on a
+  Pi 2B. It has its own instructions.
+- In Chromium, for a Pi 3B or newer: the rest of this section.
+
 Install [the program](#install-on-the-pi) first, then, from your computer:
 
 ```sh
@@ -103,12 +109,11 @@ It installs `cage` and `chromium` (about 250 MB) and starts at every boot. A mou
 touchscreen is enough: without a real keyboard, one appears on the screen when you click a
 text field. Enter the dashboard password the first time.
 
-A screen is best left to a Pi 3B or newer (not tried on one yet). On a Pi 2B it stutters,
-so on a Pi 2 control the player from your phone.
+Chromium stutters on a Pi 2B. It has not been tried on a Pi 3B or newer yet.
 
 ### Turn the screen off and on
 
-These stop only the screen. The music and the web page keep running.
+For the kiosk in Chromium (the small program's service is `aeri-kiosk-native`). These stop only the screen. The music and the web page keep running.
 
 | To | Run on your computer |
 | --- | --- |
@@ -119,6 +124,18 @@ These stop only the screen. The music and the web page keep running.
 | Uninstall it | `ssh -t pi@PI-ADDRESS "sudo sh kiosk.sh remove"` |
 
 With the screen off, the HDMI port may show the Pi's text console or nothing.
+
+## Sound over HDMI
+
+Pick **HDMI** under Audio output in the player bar. It is listed only while a screen is plugged in
+that has told the Pi what it is. A TV that gives a picture but no sound may not do that:
+[`hdmi-sound/`](hdmi-sound/README.md) helps then.
+
+- **Unplugged** while it plays: after about 6 seconds the song pauses at its place, and the
+  dashboard says so. Nothing is skipped, and the sound doesn't move to another speaker. A TV that
+  lets go for a few seconds, as when it changes its input, doesn't pause the music.
+- **Plugged in again**: HDMI is still the output picked, and Play goes on from the same place. No
+  restart is needed, also when the Pi started without a screen.
 
 ## Sign in to your accounts
 
@@ -158,6 +175,8 @@ or add an access policy in front.
 - Playlists (create, rename, delete, reorder), downloads, Speed dial pins, save and subscribe.
 - Lyrics with source choice, timing, romanization and translation; comments, related songs, credits.
 - Gapless, crossfade, sleep timer, equalizer, speed, reverb and other sound settings.
+- Songs and artists to hide, playlists that resume where they were left, and a sound of its own for a song.
+- Songs uploaded to your YouTube Music library (up to 300 MB each).
 - AirPlay and Chromecast speakers; remote control on port 26540.
 - Listen together, transfer and sync from Spotify, ListenBrainz, Last.fm, SponsorBlock.
 
@@ -166,7 +185,9 @@ recognition, Sing and desktop notifications.
 
 ## Your own FLAC files (optional)
 
-Copy your FLAC files into a `hires` folder in the Pi's home folder (`/home/pi/hires`, in album folders such as `Artist - Album/Song.flac`) and restart the player. The Library page then has **My files**, and the files are added once to Settings > Connections > Audio sources. To use other folders, set `AERI_LOCAL_MUSIC` in `aeri.env` (folders separated by `:`).
+Make a `hires` folder in the Pi's home folder (`/home/pi/hires`), copy your FLAC files into it in album folders such as `Artist - Album/Song.flac`, and restart the player. The Library page then has **My files**, and the files are added once to Settings > Connections > Audio sources. To use other folders, set `AERI_LOCAL_MUSIC` in `aeri.env` (folders separated by `:`).
+
+**Adding and deleting.** **Add FLAC files** in My files copies files from the phone or computer the dashboard is open on, and **Add a folder** takes a whole folder (not on phones). Each file goes into its album's folder by its tags (`Unsorted` if the file has none), and plays without a restart. A file that is there already is never replaced, and 500 MB of the disk is kept free. The menu beside a song or an album shows its folder and deletes it from the Pi for good, after asking.
 
 **Playing them.** A song in My files plays as itself, with its album queued after it, its cover and tags from the file, and lyrics found by title and artist. It is liked as the YouTube Music song it matches (same title, same artist, length within a few seconds), found once in the background; if nothing matches, the like button stays empty.
 
@@ -223,13 +244,15 @@ Based on [ytm-rs](https://github.com/grapedjuice/ytm-rs), GPL-3.0.
 ## What lives where
 
 Everything written for the Pi is in `raspi/`: the program (`src/`), the web page
-(`web/`), the sign-in extension and the Dockerfiles. `src/headless.rs` outside it only
+(`web/`), the native kiosk (`kiosk/`), sound for a TV that doesn't say what it is
+(`hdmi-sound/`), the sign-in extension and the Dockerfiles. `src/headless.rs` outside it only
 lists the parts of ytm-rs the Pi program uses.
 
 Changes to ytm-rs's own files: `Cargo.toml` and `Cargo.lock` (the `headless` feature),
-`vendor/alsa/` (correct timestamps on 32-bit Debian), `src/audio.rs`, `src/backend.rs`,
-`src/downloads.rs`, `src/lastfm.rs`, `src/playlist_export.rs`, `src/proxy.rs` and
-`.gitignore`.
+`README.md` (the original is `docs/README.ytm-rs.md`), `.gitignore`, `.gitattributes` and
+`.github/labeler.yml`. Added outside `raspi/`: `vendor/alsa/` (correct timestamps on 32-bit
+Debian), `.github/workflows/raspi.yml` and `docs/screenshots/`. The few core files the Pi needs
+changed are copies in `raspi/src/`; see the next section.
 
 ## Bit-perfect output (USB DAC)
 

@@ -110,6 +110,31 @@ The screenshots use made-up songs and covers.
 
 You need a Raspberry Pi with a speaker on the audio jack (tested on a Pi 2B+ with Raspbian 13), and a computer with Docker. Nothing is built on the Pi. The ready-made program is for 32-bit Raspberry Pi OS based on Debian 13 (trixie).
 
+### 32-bit or 64-bit
+
+Run `dpkg --print-architecture` on the Pi to see which one its system is.
+
+| System | Raspberry Pi | State |
+| --- | --- | --- |
+| **32-bit** (`armhf`) | Pi 2 or newer | Ready-made program. Tested on a Pi 2B+; not tried on newer ones. |
+| **64-bit** (`arm64`) | Pi 3 or newer | The player builds (`raspi/Dockerfile.arm64`) and starts in an emulated arm64 container, but it has never been run on a 64-bit Pi, so sound, screen and speed are untested. No ready-made program yet. |
+| 32-bit, ARMv6 | Pi 1, Zero, Zero W | Does not work. |
+
+### Memory use
+
+Measured on a Pi 2B (920 MB of usable memory, 32-bit) on December 25, 2026, as resident memory (RSS) while a song played.
+
+| Program | Memory |
+| --- | --- |
+| Player and web dashboard (`aeri-headless`), 2 minutes after a start | 31 MB |
+| Player and web dashboard, after an hour of use | 57 MB |
+| [Kiosk](raspi/kiosk/README.md) on an HDMI screen (`aeri-kiosk`), optional | 94 MB, highest seen 122 MB |
+| **Both together** | **125 to 151 MB** |
+
+The kiosk was drawing with the graphics chip, whose buffers may take some more. With the screen unplugged it closes and only waits for a screen. Your numbers may differ with long queues or effects turned on; those were not measured.
+
+### Steps for 32-bit
+
 1. Download `aeri-headless-armv7.tar.xz` from the [latest release](https://github.com/cloudrisenx/ytm-rs-raspi-web/releases/latest) and unpack it with `tar -xf aeri-headless-armv7.tar.xz -C target` (make the `target` folder first), or [build it](#building-from-source) on your computer.
 2. Copy it to the Pi:
 
