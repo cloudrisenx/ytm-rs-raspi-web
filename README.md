@@ -6,7 +6,7 @@
   <p><strong>This is a fork of <a href="https://github.com/grapedjuice/ytm-rs">ytm-rs</a></strong> (now called Aeri), made for the Raspberry Pi. Some file names still use <code>aeri</code>.</p>
 
   <p>
-    <img src="https://img.shields.io/badge/platform-Raspberry%20Pi%20(armv7)-ff4e45?style=flat-square" alt="Platform: Raspberry Pi (armv7)">
+    <img src="https://img.shields.io/badge/platform-Raspberry%20Pi%20(armv7%20%7C%20arm64)-ff4e45?style=flat-square" alt="Platform: Raspberry Pi (armv7 and arm64)">
     <img src="https://img.shields.io/badge/built%20with-Rust-333?style=flat-square&logo=rust&logoColor=white" alt="Built with Rust">
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-333?style=flat-square" alt="License: GPL-3.0"></a>
   </p>
@@ -93,7 +93,7 @@ Not available without a screen: Discord, themes, the mini player, music videos, 
 
 ## Screenshots
 
-The screenshots use made-up songs and covers.
+The screenshots are of a player that is not signed in to any account.
 
 <p align="center">
   <img src="docs/screenshots/desktop-now-playing.png" alt="Now playing on a computer: the cover, rating buttons and the Up next queue" width="49%">
@@ -106,9 +106,17 @@ The screenshots use made-up songs and covers.
   <img src="docs/screenshots/phone-lyrics.png" alt="Synced lyrics on a phone" width="32%">
 </p>
 
+The [kiosk](raspi/kiosk/README.md) on a TV over HDMI, without a browser:
+
+<p align="center">
+  <img src="docs/screenshots/kiosk-home.png" alt="Home on the kiosk" width="32%">
+  <img src="docs/screenshots/kiosk-now-playing.png" alt="Now playing on the kiosk, with Up next" width="32%">
+  <img src="docs/screenshots/kiosk-lyrics.png" alt="Lyrics word by word on the kiosk" width="32%">
+</p>
+
 ## Installation
 
-You need a Raspberry Pi with a speaker on the audio jack (tested on a Pi 2B+ with Raspbian 13), and a computer with Docker. Nothing is built on the Pi. The ready-made program is for 32-bit Raspberry Pi OS based on Debian 13 (trixie).
+You need a Raspberry Pi with a speaker on the audio jack (tested on a Pi 2B+ with Raspbian 13), and a computer with Docker. Nothing is built on the Pi. The ready-made programs are for Raspberry Pi OS based on Debian 13 (trixie), 32-bit and 64-bit; see below.
 
 ### 32-bit or 64-bit
 
