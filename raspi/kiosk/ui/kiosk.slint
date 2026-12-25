@@ -1,0 +1,1046 @@
+import { Kind, Cell, Row, Choice, G, Icon, Solid, Press, Round, Heart, Thumb-Down, Chip, Art, Bar, Line-Icon, Spot, Explicit, Checks, Wall } from "theme.slint";
+import { Rows, Thumb } from "rows.slint";
+export { G, Kind, Cell, Row, Choice }
+
+component Nav inherits Press {
+    in property <string> icon;
+    in property <string> path;
+    in property <bool> on;
+    in property <bool> narrow;
+    height: 48 * G.u;
+    reach: 42 * G.u;
+    glow: transparent;
+    accessible-role: tab;
+    property <color> ink: root.on || root.over ? G.ink : G.muted;
+    Rectangle { height: 42 * G.u; border-radius: 10.8 * G.u; background: root.on ? #ffffff1a : root.down || root.over ? #ffffff0d : transparent; animate background { duration: G.quick; } }
+    if root.path == "": Icon { x: 14.5 * G.u; size: 19 * G.u; text: root.icon; color: root.ink; }
+    if root.path != "": Solid { x: 14.5 * G.u; width: 19 * G.u; height: 19 * G.u; commands: root.path; fill: root.ink; }
+    if !root.narrow: Text { x: 48.5 * G.u; y: (parent.height - self.height) / 2 + 1 * G.u; text: root.label; font-size: 15 * G.u; font-family: root.on ? G.semi : "Inter"; color: root.ink; }
+}
+
+// What a song plays as: lossless is lit.
+// Which version of the song plays; a press offers the others, if there are any.
+component Quality inherits Press {
+    in property <string> text;
+    in property <bool> pick;
+    in property <bool> lossless;
+    in property <length> size;
+    in property <length> most;
+    width: min(words.preferred-width + 2 * self.pad, root.most);
+    in property <length> pad: 10 * G.u;
+    border-radius: self.height / 2; border-width: 1px; border-color: #ffffff28; background: #ffffff05; glow: root.pick ? #ffffff24 : transparent; hover: root.pick ? #ffffff12 : transparent; label: "Audio quality: " + root.text;
+    words := Text { x: root.pad; width: parent.width - 2 * root.pad; text: root.text + (root.pick ? " \u{25be}" : ""); font-size: root.size; color: root.lossless || root.over ? G.ink : #ffffff9e; overflow: elide; }
+}
+
+component Autoplay inherits Press {
+    in property <bool> on;
+    width: 230 * G.u; height: 44 * G.u; glow: transparent; label: "Autoplay similar songs";
+    Rectangle {
+        x: 0; width: 20 * G.u; height: 20 * G.u; border-radius: 10 * G.u; border-width: root.on ? 0px : 1.5 * G.u; border-color: root.over ? G.ink : G.muted; background: root.on ? G.accent : root.over ? #ffffff0f : transparent;
+        animate background { duration: G.quick; }
+        if root.on: Icon { size: 14 * G.u; text: "\u{e06c}"; color: G.on-accent; }
+    }
+    Text { x: 30 * G.u; text: root.label; font-size: 14 * G.u; color: root.over ? G.ink : G.muted; }
+}
+
+
+// The kiosk's own copy of a cover's blur, one of the two that change places.
+component Blur inherits Rectangle {
+    in property <image> source;
+    // On the picture itself: on this box it would cost a layer the size of the screen.
+    in property <float> strength;
+    in property <float> t;
+    x: 0; y: 0;
+    Image {
+        width: root.width * 1.2 * (1.08 + 0.12 * root.t); height: root.height * 1.2 * (1.08 + 0.12 * root.t);
+        x: root.width * (0.5 + 1.2 * (0.06 * root.t - 0.03)) - self.width / 2; y: root.height * (0.5 + 1.2 * (0.02 - 0.04 * root.t)) - self.height / 2;
+        source: root.source; opacity: root.strength; image-fit: fill;
+        transform-rotation: root.t * 8deg;
+    }
+}
+
+component Key inherits Press {
+    in property <string> text;
+    in property <string> sends: root.text;
+    label: root.text;
+    border-radius: 8 * G.u;
+    background: G.raised;
+    glow: G.red;
+    // `clicked` set where a key is used would replace this one.
+    callback done;
+    clicked => { if root.sends != "" { G.key(root.sends); } root.done(); }
+    layer: 6;
+    hover: #ffffff14;
+    Text { text: root.text; font-size: 18 * G.u; color: G.ink; }
+}
+
+component Keyboard inherits Rectangle {
+    callback closed;
+    property <bool> shift;
+    property <bool> signs;
+    property <[[string]]> letters: root.shift
+        ? [["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"], ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"], ["A", "S", "D", "F", "G", "H", "J", "K", "L"], ["Z", "X", "C", "V", "B", "N", "M"]]
+        : [["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"], ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"], ["a", "s", "d", "f", "g", "h", "j", "k", "l"], ["z", "x", "c", "v", "b", "n", "m"]];
+    property <[[string]]> marks: [["!", "@", "#", "$", "%", "^", "&", "*", "(", ")"], ["-", "_", "=", "+", "[", "]", "{", "}", "\\", "|"], [";", ":", "'", "\"", "`", "~", "/", "?"], ["<", ">", ",", "."]];
+    background: #1c1c1c;
+    // Nothing under it is pressed through its gaps.
+    Wall { }
+    for row[r] in root.signs ? root.marks : root.letters: Rectangle {
+        property <length> all: row.length * 78 * G.u - 6 * G.u;
+        y: (14 + r * 54) * G.u; height: 48 * G.u; width: self.all;
+        for key[i] in row: Key { x: i * 78 * G.u; width: 72 * G.u; text: key; done => { root.shift = false; } }
+    }
+    Key { x: root.width / 2 - 393 * G.u; y: 176 * G.u; width: 115 * G.u; height: 48 * G.u; text: "Shift"; sends: ""; background: root.shift ? #ffffff40 : G.raised; done => { root.shift = !root.shift; } }
+    Key { x: root.width / 2 + 278 * G.u; y: 176 * G.u; width: 115 * G.u; height: 48 * G.u; text: "Delete"; sends: Key.Backspace; }
+    Key { x: root.width / 2 - 393 * G.u; y: 230 * G.u; width: 115 * G.u; height: 48 * G.u; text: root.signs ? "abc" : "?123"; sends: ""; done => { root.signs = !root.signs; } }
+    Key { x: root.width / 2 - 272 * G.u; y: 230 * G.u; width: 300 * G.u; height: 48 * G.u; text: "Space"; sends: " "; }
+    Key { x: root.width / 2 + 34 * G.u; y: 230 * G.u; width: 238 * G.u; height: 48 * G.u; text: "Enter"; sends: Key.Return; }
+    Key { x: root.width / 2 + 278 * G.u; y: 230 * G.u; width: 115 * G.u; height: 48 * G.u; text: "Close"; sends: ""; done => { root.closed(); } }
+}
+
+component Fit-Key inherits Press {
+    in property <string> icon;
+    // Nothing left to change that way.
+    in property <bool> off;
+    layer: 4;
+    width: 60 * G.u; height: 56 * G.u; border-radius: 12 * G.u; background: G.raised; hover: #ffffff1a; glow: #ffffff40;
+    property <color> ink: root.off ? #827c8c80 : G.ink;
+    if root.icon != "": Icon { size: 24 * G.u; text: root.icon; color: root.ink; }
+    // The font has no minus.
+    if root.icon == "": Rectangle { width: 14 * G.u; height: 2 * G.u; background: root.ink; }
+}
+
+
+component Choose inherits Press {
+    in property <string> text;
+    in property <string> of;
+    width: word.preferred-width + 44 * G.u; height: 44 * G.u; reach: 34 * G.u; border-radius: 10 * G.u; glow: transparent; layer: 1; label: root.of + ": " + root.text;
+    // As tall as a Chip, so the two line up in a row.
+    Rectangle { height: 34 * G.u; border-radius: 10 * G.u; background: #ffffff14; }
+    word := Text { x: 12 * G.u; text: root.text; font-family: G.semi; font-size: 13.5 * G.u; color: G.ink; }
+    Icon { x: parent.width - 26 * G.u; size: 14 * G.u; text: "\u{e06d}"; color: G.muted; }
+}
+
+export component Kiosk inherits Window {
+    // The playing song.
+    in property <Cell> song;
+    in property <string> quality;
+    in property <bool> quality-pick;
+    in property <bool> lossless;
+    in property <image> cover;
+    in property <image> cover-before;
+    // As drawn by the processor: at the screen's size, its shade in it. Else small, and blurred.
+    in property <image> backdrop;
+    in property <image> backdrop-before;
+    in property <float> dim-page;
+    in property <float> dim-now;
+    in property <float> dim-page-before;
+    in property <float> dim-now-before;
+    in property <float> drift;
+    in property <bool> playing;
+    in property <bool> loading;
+    in property <string> repeat: "off";
+    in property <string> rating;
+    in property <float> progress;
+    in property <string> elapsed: "0:00";
+    in property <string> left: "0:00";
+    in property <string> length: "0:00";
+    in-out property <float> volume: 1;
+    in property <bool> signed-in;
+    in property <image> photo;
+    in property <bool> autoplay;
+    in property <bool> output-lit;
+    in property <[string]> lines;
+    // The lyric line being sung, or -1 for lyrics without times, and the one about to be.
+    in property <int> line: -1;
+    in property <int> line-next: -1;
+    in property <string> no-lyrics;
+    // Under each line: how it is read, and what it means.
+    in property <[string]> line-subs;
+    // The line being sung has timed words: `sung` is what of it has been sung.
+    in property <bool> by-word;
+    in property <string> sung;
+    // The word being sung comes up over its own length: the line up to its end, at `word-lit`.
+    in property <string> singing;
+    in property <float> word-lit;
+    // The row under the lyrics, as on the web page. An empty source: nothing to choose.
+    in property <string> lyric-source;
+    in property <string> lyric-offset: "0.0 s";
+    in property <bool> lyric-roman;
+    in property <bool> lyric-trans;
+    in property <string> lyric-language;
+    callback lyric(string);
+
+    // The three lists, and the search's suggestions: only the rows near the screen.
+    in property <[Row]> page;
+    in property <float> page-total;
+    in-out property <length> page-y;
+    in property <[Row]> queue;
+    in property <float> queue-total;
+    in property <int> queue-length;
+    in-out property <length> queue-y;
+    in property <[Row]> side;
+    in property <float> side-total;
+    in property <[Row]> found;
+    in property <float> found-total;
+
+    in property <string> tab: "home";
+    // The part of Settings that is open.
+    in property <string> category;
+    in property <string> category-name;
+    // Nothing works until this is over: what it is, and what to do about it.
+    in property <string> trouble;
+    in property <string> remedy;
+    in property <bool> hide-dislike;
+    in property <bool> has-lyrics: true;
+    in property <float> lyric-size: 1;
+    in property <float> step: 0.05;
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    in property <string> message;
+    in-out property <bool> drawer;
+    in-out property <bool> now;
+    in-out property <bool> lyrics;
+    // The open tab pressed again: only the cover.
+    in-out property <bool> art-only;
+    in-out property <bool> narrow;
+    in-out property <bool> show-left;
+    in-out property <bool> keyboard;
+    in-out property <string> words <=> search.text;
+    out property <bool> searching: search.has-focus;
+
+    in-out property <bool> menu;
+    in property <string> menu-title;
+    in property <string> menu-text;
+    // The last choice has a line under it that says what it does, and a switch.
+    in property <bool> menu-switch;
+    in property <[Choice]> choices;
+    in-out property <length> menu-x;
+    in-out property <length> menu-y;
+    // A question in the middle of the screen, and the word for yes.
+    in-out property <bool> question;
+    in property <string> yes;
+    // One that asks for words.
+    in property <bool> asks;
+    in-out property <string> answer;
+    // Songs of the page are being picked: how many, and what can be done with them.
+    in property <bool> picking;
+    in property <string> picked;
+    in property <[Cell]> pick-tools;
+
+    // The part of the screen that is used, in percent, for a TV that cuts the edges off. All but the
+    // background stays inside it. From the middle, a step to the side is half a percent.
+    in property <int> fit-w: 100;
+    in property <int> fit-h: 100;
+    in property <int> fit-x;
+    in property <int> fit-y;
+    in-out property <bool> fitting;
+    // Where keys and a remote are.
+    in property <bool> ring;
+    // It holds a slider.
+    in property <bool> ring-held;
+    in property <length> ring-x;
+    in property <length> ring-y;
+    in property <length> ring-w;
+    in property <length> ring-h;
+
+    callback go(string);
+    callback go-category(string);
+    callback back;
+    callback forward;
+    callback reload;
+    callback toggle;
+    callback send(string);
+    callback rate(string);
+    callback seek(float);
+    callback set-volume(float);
+    callback mute;
+    callback sing-from(int);
+    callback song-menu(length, length);
+    callback song-page(string);
+    // The tab of Now playing that is a page: "related", "comments", "credits" or none. Its rows are the
+    // page's own, shown there; the page that was under it comes back with `pane-closed`.
+    in-out property <string> pane;
+    callback pane-closed();
+    changed pane => { if root.pane == "" { root.pane-closed(); } }
+    callback outputs(length, length);
+    callback versions(length, length);
+    callback clear-queue;
+    callback queue-select;
+    // The screen saver: where its group stands, as parts of the room it has, and what it shows.
+    in property <bool> saver;
+    in property <bool> saver-shown;
+    in property <float> saver-x;
+    in property <float> saver-y;
+    in property <float> saver-progress;
+    in property <string> saver-time;
+    in property <string> saver-date;
+    callback wake;
+    callback queue-save;
+    callback new-playlist;
+    in property <bool> queue-picking;
+    callback toggle-autoplay;
+    callback choose(int);
+    callback pick(string);
+    // Escape, while a song is carried or some are being picked.
+    callback let-go() -> bool;
+    callback typed;
+    // The search box was pressed: a finger needs a keyboard to go with it.
+    callback type-here;
+    callback submit;
+    callback resized;
+    callback panels;
+    // up, down, left, right, press, page-up, page-down, top, end
+    callback walk(string);
+    // smaller, larger, narrower, wider, lower, taller, left, right, up, down, whole, done, cancel
+    callback fit-by(string);
+
+    out property <length> w: round(root.width * root.fit-w / 100 / 1px) * 1px;
+    out property <length> h: round(root.height * root.fit-h / 100 / 1px) * 1px;
+    out property <length> left-edge: round(root.width * (100 - root.fit-w + root.fit-x) / 200 / 1px) * 1px;
+    out property <length> top-edge: round(root.height * (100 - root.fit-h + root.fit-y) / 200 / 1px) * 1px;
+    out property <length> u: max(0.4px, min(root.w / 1280, root.h / 720));
+    changed u => { G.u = root.u; root.resized(); }
+    // Settings lies over the page, which stays as it is.
+    in property <bool> settings;
+    in property <[Row]> prefs;
+    in property <float> prefs-total;
+    in-out property <length> prefs-y;
+    out property <length> side-w: (root.narrow ? 76 : 236) * root.u;
+    // Where the side menu's playlists are, for a song dropped on one; none while it is narrow.
+    out property <length> drop-right: root.narrow ? 0px : root.left-edge + root.side-w;
+    out property <length> drop-top: root.top-edge + 373 * root.u;
+    out property <length> drop-bottom: root.top-edge + root.top-h - 77 * root.u;
+    out property <length> drawer-w: root.drawer ? 340 * root.u : 0px;
+    property <length> area-w: root.w - root.side-w - root.drawer-w - 48 * root.u;
+    property <length> sheet-w: min(1180 * root.u, root.w - 64 * root.u);
+    property <length> sheet-h: min(860 * root.u, root.top-h - 36 * root.u);
+    // Listen together is a column in the middle, as Settings is.
+    out property <length> pane-w: root.w - (60 * root.u + (root.w - 64 * root.u) * 0.42) - 45 * root.u;
+    out property <length> page-w: root.tab == "together" ? min(720 * root.u, root.area-w) : root.area-w;
+    out property <length> set-w: min(760 * root.u, root.sheet-w - 284 * root.u);
+    out property <length> top-h: root.h - 84 * root.u;
+    // As the web page's --art.
+    out property <length> art-w: max(160 * root.u, min((root.w - 64 * root.u) * 0.3444, root.top-h - 206 * root.u));
+    // What a key or a press is for now.
+    out property <int> layer: root.fitting ? 4 : root.menu || root.question ? 2 : root.searching ? 3 : root.now ? 1 : root.settings ? 5 : 0;
+    // Something is typed into: the search box, "Find in this list", or a question.
+    out property <bool> typing: root.searching || G.finding || (root.question && root.asks);
+    changed typing => { if !root.typing { root.keyboard = false; } }
+    changed page-w => { root.resized(); }
+    changed top-h => { root.resized(); }
+    changed now => { if !root.now { root.pane = ""; } root.panels(); }
+    changed lyrics => { root.panels(); }
+
+    title: "Music RasPi";
+    preferred-width: 1280px;
+    preferred-height: 720px;
+    default-font-family: "Inter";
+    background: G.bg;
+    forward-focus: keys;
+    init => { G.u = root.u; }
+    // About 1.7 s across. The processor can't redraw a page that often, and has it to load.
+    Timer { interval: G.gpu ? 33ms : 150ms; running: ((G.waiting && !root.now) || (root.loading && G.gpu)) && root.trouble == ""; triggered => { G.sweep = mod(G.sweep + (G.gpu ? 0.0195 : 0.09), 1); } }
+
+    public function look() { search.focus(); }
+    public function leave() { keys.focus(); }
+
+    // What comes in over what was there: 0 at once, then to 1.
+    property <duration> coming;
+    property <float> page-fresh: 1;
+    property <float> cover-fresh: 1;
+    property <float> backdrop-fresh: 1;
+    animate page-fresh { duration: root.coming; easing: ease-out; }
+    animate cover-fresh { duration: root.coming; easing: cubic-bezier(0.645, 0.045, 0.355, 1); }
+    animate backdrop-fresh { duration: root.coming; easing: ease-in-out; }
+    public function page-in() { if G.gpu { root.coming = 0ms; root.page-fresh = 0; root.coming = 260ms; root.page-fresh = 1; } }
+    public function song-in() {
+        if G.gpu { root.coming = 0ms; root.cover-fresh = 0; root.backdrop-fresh = 0; root.coming = 500ms; root.cover-fresh = 1; root.coming = 1400ms; root.backdrop-fresh = 1; }
+    }
+
+    // Now playing comes up from under the bar, and the queue from the side.
+    property <float> now-in: root.now ? 1 : 0;
+    animate now-in { duration: G.gpu ? 273ms : 0ms; easing: cubic-bezier(0.215, 0.61, 0.355, 1); }
+    property <float> drawer-in: root.drawer ? 1 : 0;
+    animate drawer-in { duration: G.gpu ? 163ms : 0ms; easing: cubic-bezier(0.215, 0.61, 0.355, 1); }
+
+    changed question => { if !root.question && root.asks { keys.focus(); } }
+    // A question for words has nothing to do without any.
+    function answered() { if !root.asks || root.answer != "" { root.question = false; root.choose(0); } }
+    function volume-by(by: float) { root.set-volume(clamp(root.volume + by, 0, 1)); }
+
+    // Behind everything, to the screen's real edges.
+    if !G.gpu && !root.saver: Image { x: 0; y: 0; source: root.backdrop; }
+    if G.gpu && root.now-in < 1 && !root.saver: Rectangle {
+        x: 0; y: 0; width: 100%; height: 100%; clip: true;
+        background: root.backdrop.width > 0 ? transparent : @linear-gradient(180deg, G.accent.mix(G.bg, 18%), G.bg);
+        if root.backdrop-fresh < 1 && root.backdrop-before.width > 0: Blur { width: root.width; height: root.height; source: root.backdrop-before; strength: root.dim-page-before; t: root.drift; }
+        if root.backdrop.width > 0: Blur { width: root.width; height: root.height; source: root.backdrop; strength: root.dim-page * root.backdrop-fresh; t: root.drift; }
+        Rectangle { background: @linear-gradient(180deg, #0000001f, #0000008c); }
+    }
+    Rectangle { x: 0; y: 0; width: root.left-edge + root.side-w; height: root.top-edge + root.top-h; background: #00000047; visible: root.now-in < 1; }
+
+    keys := FocusScope {
+        x: root.left-edge; y: root.top-edge; width: root.w; height: root.h;
+        capture-key-pressed(event) => {
+            G.pressed();
+            // The first key only brings the page back.
+            if root.saver { root.wake(); return accept; }
+            if event.modifiers.control || root.fitting {
+                if event.text == "-" || event.text == "_" { root.fit-by("smaller"); return accept; }
+                if event.text == "+" || event.text == "=" { root.fit-by("larger"); return accept; }
+                if event.text == "0" { root.fit-by("whole"); return accept; }
+            }
+            if root.fitting {
+                if event.text == Key.LeftArrow { root.fit-by(event.modifiers.shift ? "narrower" : "left"); }
+                if event.text == Key.RightArrow { root.fit-by(event.modifiers.shift ? "wider" : "right"); }
+                if event.text == Key.UpArrow { root.fit-by(event.modifiers.shift ? "taller" : "up"); }
+                if event.text == Key.DownArrow { root.fit-by(event.modifiers.shift ? "lower" : "down"); }
+                if event.text == Key.Return { root.fit-by("done"); }
+                if event.text == Key.Escape { root.fit-by("cancel"); }
+                return accept;
+            }
+            if event.modifiers.control {
+                if event.text == Key.RightArrow { root.send("next"); return accept; }
+                if event.text == Key.LeftArrow { root.send("prev"); return accept; }
+                if event.text == Key.UpArrow { root.volume-by(root.step); return accept; }
+                if event.text == Key.DownArrow { root.volume-by(-root.step); return accept; }
+            }
+            if event.modifiers.control && event.modifiers.shift && (event.text == "f" || event.text == "F") { G.find-now += 1; return accept; }
+            if root.typing && !root.searching {
+                if !root.keyboard {
+                    if G.finding && (event.text == Key.UpArrow || event.text == Key.DownArrow) { keys.focus(); root.walk(event.text == Key.UpArrow ? "up" : "down"); return accept; }
+                } else {
+                    if event.text == Key.UpArrow { root.walk("up"); return accept; }
+                    if event.text == Key.DownArrow { root.walk("down"); return accept; }
+                    if root.ring && event.text == Key.LeftArrow { root.walk("left"); return accept; }
+                    if root.ring && event.text == Key.RightArrow { root.walk("right"); return accept; }
+                    if event.text == Key.Return && root.ring { root.walk("press"); return accept; }
+                }
+            }
+            if root.searching {
+                if event.text == Key.UpArrow { root.walk("up"); return accept; }
+                if event.text == Key.DownArrow { root.walk("down"); return accept; }
+                if root.ring && event.text == Key.LeftArrow { root.walk("left"); return accept; }
+                if root.ring && event.text == Key.RightArrow { root.walk("right"); return accept; }
+                if event.text == Key.Return && root.ring { root.walk("press"); return accept; }
+            }
+            return reject;
+        }
+        key-pressed(event) => {
+            if event.text == " " { root.toggle(); return accept; }
+            if event.text == Key.RightArrow || event.text == Key.Tab { root.walk("right"); return accept; }
+            if event.text == Key.LeftArrow || event.text == Key.Backtab { root.walk("left"); return accept; }
+            if event.text == Key.UpArrow { root.walk("up"); return accept; }
+            if event.text == Key.DownArrow { root.walk("down"); return accept; }
+            if event.text == Key.Return { root.walk("press"); return accept; }
+            if event.text == Key.PageUp { root.walk("page-up"); return accept; }
+            if event.text == Key.PageDown { root.walk("page-down"); return accept; }
+            if event.text == Key.Home { root.walk("top"); return accept; }
+            if event.text == Key.End { root.walk("end"); return accept; }
+            if event.text == "/" { root.menu = false; root.question = false; root.now = false; if root.settings { root.back(); } search.focus(); return accept; }
+            if event.text == Key.Escape || event.text == Key.Backspace {
+                if root.menu || root.question { root.menu = false; root.question = false; } else if event.text == Key.Escape && root.let-go() { } else if root.now { root.now = false; } else { root.back(); }
+                return accept;
+            }
+            return reject;
+        }
+
+        Rectangle {
+            x: 0; y: 0; width: root.w; height: root.top-h;
+            visible: root.now-in < 1 && !root.saver;
+
+            // The side menu.
+            Rectangle {
+                x: 0; y: 0; width: root.side-w; height: root.top-h;
+                Round { x: 16 * G.u; y: 6 * G.u; label: root.narrow ? "Expand sidebar" : "Collapse sidebar"; clicked => { root.narrow = !root.narrow; }
+                    for i in 3: Rectangle { x: 14 * G.u; y: (16 + i * 5.5) * G.u; width: 16 * G.u; height: 1.7 * G.u; background: G.muted; }
+                }
+                if !root.narrow: Image { x: 66 * G.u; y: 12 * G.u; width: 32 * G.u; height: 32 * G.u; source: @image-url("icon.png"); }
+                if !root.narrow: Text { x: 106 * G.u; y: 28 * G.u - self.height / 2; width: root.side-w - self.x - 10 * G.u; overflow: elide; text: G.app; font-family: G.bold; font-size: 19 * G.u; color: G.ink; }
+                for item[i] in [
+                    { icon: "\u{e0f5}", path: "", label: "Home", tab: "home" }, { icon: "\u{e09b}", path: "", label: "Explore", tab: "explore" },
+                    { icon: "\u{e100}", path: "", label: "Library", tab: "library" }, { icon: "\u{e247}", path: "", label: "My files", tab: "local" },
+                    { icon: "\u{e1a4}", path: "", label: "Listen together", tab: "together" },
+                    { icon: "", path: "M11.7 1Q11.6 1.1 11.4 1.1Q10.8 1.2 10.3 1.5Q9.8 1.8 9.4 2.2Q9.1 2.6 8.9 3Q8.8 3.4 8.7 4Q8.6 4.3 8.5 4.5Q8.5 4.7 8.3 4.8Q8.2 5 8 5.1Q7.7 5.2 7.5 5.3Q7.2 5.3 6.7 5.1Q6.4 5 6.1 4.9Q5.9 4.9 5.5 4.9Q5 4.8 4.7 4.9Q3.8 5.1 3.1 5.7Q2.4 6.4 2.2 7.3Q1.9 8.1 2.2 9Q2.4 10.1 3.4 10.9Q3.7 11.1 3.9 11.4Q4 11.6 4 12Q4 12.4 3.9 12.6Q3.7 12.9 3.4 13.1Q2.7 13.7 2.4 14.3Q2 15 2 15.8Q2 16.6 2.4 17.3Q2.7 18 3.3 18.4Q3.9 18.9 4.6 19.1Q5.6 19.3 6.7 18.9Q7.2 18.7 7.6 18.8Q7.9 18.8 8.3 19.1Q8.6 19.4 8.7 20Q8.8 20.6 9 21.1Q9.4 21.9 10.2 22.4Q10.9 22.9 11.8 23Q12.9 23 13.8 22.5Q14.7 21.9 15.1 20.9Q15.2 20.5 15.3 20Q15.4 19.5 15.6 19.3Q15.8 19 16.1 18.9Q16.6 18.6 17.3 18.9Q17.7 19 17.9 19.1Q18.2 19.2 18.6 19.2Q19.1 19.2 19.7 19Q20.4 18.7 20.9 18.2Q21.7 17.4 21.9 16.4Q22.1 15.3 21.6 14.3Q21.3 13.7 20.6 13.2Q20.3 12.9 20.1 12.6Q20 12.4 20 12Q20 11.6 20.1 11.4Q20.3 11.1 20.6 10.9Q21.1 10.5 21.4 10Q21.9 9.2 22 8.4Q22 7.5 21.6 6.7Q21.2 5.9 20.5 5.4Q19.7 4.9 18.9 4.9Q18.5 4.8 18.1 4.9Q17.7 4.9 17.3 5.1Q16.9 5.3 16.6 5.3Q16.4 5.3 16.1 5.1Q15.8 5 15.6 4.7Q15.4 4.5 15.3 4Q15.2 3.5 15.1 3.1Q14.8 2.4 14.1 1.8Q13.5 1.3 12.7 1.1Q12.5 1.1 12.2 1Q11.8 1 11.7 1ZM12.5 3.1Q12.8 3.3 13 3.5Q13.2 3.6 13.2 3.9Q13.3 4 13.3 4.3Q13.5 5.5 14.3 6.3Q14.9 6.9 15.8 7.2Q16 7.2 16.2 7.2Q16.3 7.2 16.7 7.2Q17.1 7.2 17.3 7.2Q17.6 7.2 18 7Q18.4 6.8 18.6 6.8Q18.9 6.8 19.2 7Q19.4 7.1 19.5 7.2Q19.7 7.4 19.8 7.6Q19.9 7.8 19.9 8.2Q19.9 8.5 19.8 8.8Q19.7 9 19.6 9.1Q19.5 9.2 19.3 9.3Q18 10.4 18 12Q18 13.6 19.3 14.7Q19.6 14.9 19.7 15.1Q19.8 15.2 19.9 15.5Q20 16 19.8 16.4Q19.7 16.6 19.5 16.8Q19.4 16.9 19.2 17Q18.9 17.2 18.6 17.2Q18.4 17.2 18 17Q17.6 16.8 17.3 16.8Q17 16.7 16.6 16.8Q15.8 16.8 15.3 17Q14.5 17.4 14 18.1Q13.5 18.7 13.3 19.6Q13.3 20 13.2 20.1Q13.2 20.4 13 20.5Q12.8 20.7 12.5 20.9Q12.4 20.9 12.3 20.9Q12.2 21 12 21Q11.8 21 11.7 20.9Q11.6 20.9 11.5 20.9Q10.9 20.6 10.7 20.1Q10.7 20 10.7 19.7Q10.6 19.1 10.4 18.7Q10.1 18 9.5 17.5Q8.9 17 8.2 16.8Q8 16.8 7.8 16.8Q7.7 16.8 7.3 16.8Q6.9 16.8 6.7 16.8Q6.4 16.8 6 17Q5.6 17.2 5.4 17.2Q5.1 17.2 4.8 17Q4.6 16.9 4.4 16.8Q4.3 16.6 4.2 16.4Q4 16 4.1 15.5Q4.1 15.2 4.3 15.1Q4.4 14.9 4.7 14.7Q5.7 13.8 5.9 12.6Q6 12.4 6 12Q6 11.6 5.9 11.4Q5.7 10.2 4.7 9.3Q4.5 9.2 4.4 9.1Q4.3 9 4.2 8.8Q4 8.4 4.1 8Q4.1 7.6 4.4 7.2Q4.7 6.9 5.2 6.9Q5.4 6.8 5.6 6.9Q5.8 6.9 6 7Q6.4 7.2 6.7 7.2Q7.1 7.3 7.5 7.2Q7.9 7.2 8.2 7.2Q8.4 7.1 8.8 6.9Q9.3 6.6 9.7 6.2Q10.5 5.5 10.7 4.4Q10.7 4 10.7 3.9Q10.8 3.7 11 3.5Q11.2 3.3 11.4 3.2Q11.5 3.1 11.7 3.1Q11.8 3 12 3Q12.2 3 12.3 3.1Q12.4 3.1 12.5 3.1ZM11.4 8.1Q9.8 8.3 8.9 9.5Q8.6 9.9 8.4 10.2Q8.2 10.6 8.1 11.1Q8 11.3 8 11.5Q8 11.6 8 12Q8 12.5 8.1 12.7Q8.1 13 8.3 13.4Q8.5 14.2 9.2 14.8Q9.8 15.5 10.6 15.7Q11 15.9 11.3 15.9Q11.5 16 12 16Q12.5 16 12.7 15.9Q13 15.9 13.4 15.7Q14.2 15.5 14.8 14.8Q15.5 14.2 15.7 13.4Q15.9 13 15.9 12.7Q16 12.5 16 12Q16 11.5 15.9 11.3Q15.9 11 15.7 10.6Q15.4 9.6 14.6 9Q13.8 8.3 12.8 8.1Q12.6 8 12.1 8Q11.6 8 11.4 8.1ZM12.5 10.1Q13 10.2 13.4 10.6Q13.8 11 13.9 11.5Q14 11.7 14 12Q14 12.3 13.9 12.5Q13.8 13 13.4 13.4Q13 13.8 12.5 13.9Q12.3 14 12 14Q11.7 14 11.5 13.9Q11 13.8 10.6 13.4Q10.2 13 10.1 12.5Q10 12.3 10 12Q10 11.7 10.1 11.5Q10.1 11.1 10.4 10.8Q10.7 10.4 11.1 10.2Q11.7 9.9 12.5 10.1Z", label: "Settings", tab: "settings" },
+                ]: Nav { x: 14 * G.u; y: item.tab == "settings" ? root.top-h - 61 * G.u : (69 + i * 48) * G.u; width: root.side-w - 28 * G.u; icon: item.icon; path: item.path; label: item.label; on: item.tab == "settings" ? root.settings : root.tab == item.tab; narrow: root.narrow; clicked => { root.go(item.tab); } }
+                if root.signed-in && !root.narrow: Rectangle {
+                    x: 14 * G.u; y: 326 * G.u; width: parent.width - 28 * G.u; height: parent.height - self.y - 76 * G.u;
+                    Rectangle { x: 0; y: 0; height: 1px; background: #ffffff14; }
+                    Rectangle { x: 0; y: parent.height - 1px; height: 1px; background: #ffffff14; }
+                    Text { x: 0; y: 21 * G.u; text: "PLAYLISTS"; font-family: G.semi; font-size: 11.5 * G.u; color: G.faint; }
+                    Round { x: parent.width - self.width; y: 7 * G.u; light: 30 * G.u; icon: "\u{e13d}"; size: 16 * G.u; label: "New playlist"; clicked => { root.new-playlist(); } }
+                    lists := Rows { x: 0; y: 47 * G.u; height: parent.height - self.y - 1px; list: 2; rows: root.side; total: root.side-total; }
+                    Thumb { x: parent.width + 4 * G.u; y: lists.y; height: lists.height; y-now: lists.content-y; total: root.side-total * G.u; }
+                }
+            }
+
+            // The page.
+            if root.pane == "": Rows { x: root.side-w + 28 * G.u + (root.area-w - root.page-w) / 2; y: 58 * G.u; width: root.page-w; height: root.top-h - self.y; list: 0; rows: root.page; total: root.page-total; content-y <=> root.page-y; opacity: root.page-fresh; }
+            Thumb { x: root.w - root.drawer-w - 10 * G.u; y: 60 * G.u; height: root.top-h - 64 * G.u; y-now: root.page-y; total: root.page-total * G.u; }
+
+            // Up next.
+            if root.drawer-in > 0: Rectangle {
+                x: root.w - 340 * G.u * root.drawer-in; width: 340 * G.u;
+                Rectangle { x: 0; y: -root.top-edge; width: parent.width + root.width; height: root.top-h + root.top-edge; background: #0000006b; }
+                Wall { }
+                Text { x: 14 * G.u; y: 14 * G.u; height: 32 * G.u; vertical-alignment: center; text: "Up next"; font-family: G.bold; font-size: 20 * G.u; color: G.ink; }
+                if root.queue-length > 1 && !root.queue-picking: Round { x: parent.width - 91 * G.u; y: 8 * G.u; light: 32 * G.u; icon: "\u{e18e}"; size: 16 * G.u; label: "Clear queue"; clicked => { root.clear-queue(); } }
+                if root.queue-length > 0 && root.signed-in && !root.queue-picking: Round { x: parent.width - 130 * G.u; y: 8 * G.u; light: 32 * G.u; icon: "\u{e23f}"; size: 16 * G.u; label: "Save queue to a playlist"; clicked => { root.queue-save(); } }
+                if root.queue-length > 0: Round { x: parent.width - 169 * G.u; y: 8 * G.u; light: 32 * G.u; icon: ""; label: "Select"; dot: root.queue-picking; clicked => { root.queue-select(); } Checks { width: 16 * G.u; height: 16 * G.u; fill: G.muted; } }
+                Round { x: parent.width - 52 * G.u; y: 8 * G.u; light: 32 * G.u; icon: "\u{e1b2}"; size: 16 * G.u; label: "Close"; clicked => { root.drawer = false; } }
+                Autoplay { x: 14 * G.u; y: 49 * G.u; on: root.autoplay; clicked => { root.toggle-autoplay(); } }
+                if !root.now: Rows { x: 14 * G.u; y: 95 * G.u; width: parent.width - 28 * G.u; height: root.top-h - self.y; list: 1; rows: root.queue; total: root.queue-total; content-y <=> root.queue-y; }
+                Thumb { x: parent.width - 10 * G.u; y: 99 * G.u; height: root.top-h - 103 * G.u; y-now: root.queue-y; total: root.queue-total * G.u; }
+                if root.queue-length == 0: Text { x: 14 * G.u; y: 105 * G.u; width: parent.width - 28 * G.u; text: "Search for a song and tap it to start."; font-size: 14 * G.u; color: G.muted; wrap: word-wrap; }
+            }
+
+            // The top bar, over a list of suggestions while something is typed.
+            if root.searching: Wall { clicked => { keys.focus(); } }
+            Round { x: root.side-w + 24 * G.u; y: 3 * G.u; icon: "\u{e06e}"; size: 20 * G.u; ink: root.can-back ? G.muted : #827c8c80; label: "Back"; clicked => { root.back(); } }
+            Round { x: root.side-w + 64 * G.u; y: 3 * G.u; icon: "\u{e06f}"; size: 20 * G.u; ink: root.can-forward ? G.muted : #827c8c80; label: "Forward"; clicked => { root.forward(); } }
+            Round { x: root.side-w + 104 * G.u; y: 3 * G.u; label: "Reload"; clicked => { root.reload(); }
+                Line-Icon { commands: "M21 12a9 9 0 1 1-9-9c2.5 0 4.9 1 6.7 2.7L21 8m0-5v5h-5"; }
+            }
+            Round { x: root.side-w + root.area-w - 12 * G.u; y: 3 * G.u; label: "Account and settings"; clicked => { root.go("settings"); }
+                if root.photo.width > 0: Image { width: 36 * G.u; height: 36 * G.u; source: root.photo; }
+                if root.photo.width == 0: Rectangle { width: 36 * G.u; height: 36 * G.u; border-radius: 18 * G.u; background: #ffffff1f;
+                    Solid { width: 21 * G.u; height: 21 * G.u; fill: G.muted; commands: "M11.3 2.1Q9.9 2.3 8.9 3.1Q7.8 4 7.3 5.3Q7 6.1 7 7Q7 7.5 7.1 7.9Q7.2 8.3 7.3 8.7Q7.6 9.5 8.1 10.2Q8.7 10.8 9.4 11.3Q10 11.6 10.6 11.8Q11.3 12 12 12Q12.4 12 12.6 12Q12.9 11.9 13.2 11.9Q14.3 11.6 15.1 10.9Q16 10.2 16.5 9.2Q16.8 8.5 16.9 7.7Q17 7.5 17 7Q17 6.6 16.9 6.3Q16.8 5.2 16.2 4.2Q15.5 3.3 14.5 2.7Q13.8 2.3 12.9 2.1Q12.6 2 12.1 2Q11.6 2 11.3 2.1ZM12.3 4Q13 4.1 13.7 4.5Q14.3 5 14.7 5.7Q15 6.3 15 7.2Q15 8 14.5 8.6Q14.2 9 13.8 9.3Q13.5 9.6 13.1 9.8Q12.7 9.9 12.6 9.9Q12.4 10 12 10Q11.6 10 11.4 9.9Q11.3 9.9 10.9 9.8Q10.3 9.6 9.8 9Q9.3 8.4 9.1 7.8Q8.9 7 9.1 6.2Q9.3 5.4 9.9 4.9Q10.5 4.3 11.3 4.1Q11.4 4.1 11.7 4Q12 4 12 4ZM8.3 14.1Q6.6 14.3 5.5 15.5Q4.5 16.4 4.2 17.7Q4.1 18.1 4 18.5Q4 18.8 4 19.9V21.2L4.1 21.4Q4.2 21.6 4.3 21.7Q4.7 22.1 5.2 22Q5.7 21.9 5.9 21.4L6 21.3L6 19.9Q6 18.8 6 18.6Q6.1 18.3 6.2 18Q6.4 17.3 7 16.8Q7.5 16.3 8.2 16.1Q8.5 16 9.2 16Q9.8 16 12 16Q14.2 16 14.8 16Q15.5 16 15.8 16.1Q16.5 16.3 17.1 16.8Q17.6 17.4 17.9 18.1Q18 18.4 18 18.6Q18 18.9 18 19.9L18 21.3L18.1 21.4Q18.3 21.9 18.8 22Q19.3 22.1 19.7 21.7Q19.8 21.6 19.9 21.4L20 21.2V19.9Q20 18.8 20 18.5Q19.9 18.1 19.8 17.7Q19.7 17.2 19.4 16.7Q19 15.8 18.2 15.1Q17.4 14.5 16.4 14.2L16.3 14.2Q16 14.1 15.8 14.1Q15.6 14 14.9 14L12.1 14Q8.6 14 8.3 14.1Z"; }
+                }
+            }
+            box := Rectangle {
+                x: root.side-w + 160 * G.u; y: 7 * G.u; width: min(560 * G.u, root.area-w - 220 * G.u); height: 42 * G.u; border-radius: 21 * G.u;
+                background: root.searching ? #ffffff24 : over-box.has-hover ? #ffffff1c : #ffffff17; border-width: root.searching ? 1px : 0px; border-color: #ffffff40;
+                Icon { x: 14 * G.u; size: 17 * G.u; text: "\u{e151}"; color: G.muted; }
+                if search.text == "": Text { x: 43 * G.u; width: parent.width - 60 * G.u; text: "Search songs, albums, artists"; font-size: 15 * G.u; color: G.muted; overflow: elide; }
+                search := TextInput {
+                    x: 43 * G.u; width: parent.width - 92 * G.u; height: parent.height; vertical-alignment: center; single-line: true;
+                    font-size: 15 * G.u; color: G.ink; selection-background-color: #ffffff40; selection-foreground-color: G.ink;
+                    accessible-role: text-input; accessible-label: "Search";
+                    changed has-focus => { if self.has-focus { root.typed(); } }
+                    edited => { root.typed(); }
+                    accepted => { root.submit(); }
+                    key-pressed(event) => { if event.text == Key.Escape { keys.focus(); return accept; } return reject; }
+                }
+                // Over the text, which would keep the press to itself.
+                over-box := TouchArea { clicked => { search.focus(); root.type-here(); } }
+                Spot { }
+                Spot { layer: 3; }
+                if search.text != "": Round { x: parent.width - 46 * G.u; light: 32 * G.u; icon: "\u{e1b2}"; size: 16 * G.u; label: "Clear"; clicked => { search.text = ""; search.focus(); root.typed(); } }
+            }
+            if root.searching && root.found-total > 0: Rectangle {
+                x: box.x; y: 55 * G.u; width: box.width; border-radius: 14 * G.u; background: G.menu;
+                height: min(560 * G.u, root.found-total * G.u + 12 * G.u, root.top-h - 60 * G.u - (root.keyboard ? 210 * G.u : 0px));
+                Wall { }
+                Rows { x: 6 * G.u; y: 6 * G.u; width: parent.width - 12 * G.u; height: parent.height - 12 * G.u; list: 3; layer: 3; rows: root.found; total: root.found-total; }
+            }
+
+            // Settings: a sheet over the page, its parts at the side, the open one in cards.
+            if root.settings: Rectangle {
+                x: -root.left-edge; y: -root.top-edge; width: root.width; height: root.top-edge + root.top-h; background: #00000073;
+                Wall { }
+            }
+            if root.settings: Rectangle {
+                x: (root.w - root.sheet-w) / 2; y: 16 * G.u + (root.top-h - 36 * G.u - root.sheet-h) / 2 + 14 * G.u * (1 - self.risen); width: root.sheet-w; height: root.sheet-h; border-radius: 14 * G.u; background: #1c1c1c;
+                property <float> risen: 0;
+                animate risen { duration: G.gpu ? 104ms : 0ms; }
+                init => { self.risen = 1; }
+                Wall { }
+                Rectangle { x: 0; width: 236 * G.u; background: #ffffff08; border-top-left-radius: 14 * G.u; border-bottom-left-radius: 14 * G.u; }
+                Rectangle { x: 236 * G.u; width: 1px; background: #ffffff12; }
+                Rectangle { x: 236 * G.u; y: 56 * G.u; width: parent.width - self.x; height: 1px; background: #ffffff12; }
+                Flickable {
+                    x: 12 * G.u; y: 14 * G.u; width: 212 * G.u; height: parent.height - 15 * G.u;
+                    content-height: 556 * G.u;
+                    for group in [{ title: "App", y: 4 }, { title: "Accounts", y: 142 }, { title: "Listening", y: 246 }, { title: "More", y: 486 }]: Text { x: 10 * G.u; y: group.y * G.u; text: group.title; font-family: G.semi; font-size: 12 * G.u; color: G.faint; }
+                    for item in [
+                        { key: "downloads", label: "Downloads", y: 28, path: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" },
+                        { key: "screen", label: "Fit to screen", y: 62, path: "M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3" },
+                        { key: "kiosk", label: "Kiosk", y: 96, path: "M2 5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zM8 21h8M12 17v4" },
+                        { key: "account", label: "Account", y: 166, path: "M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M9 10a3 3 0 1 0 6 0a3 3 0 1 0-6 0M7 20.7V19a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v1.7" },
+                        { key: "connections", label: "Connections", y: 200, path: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" },
+                        { key: "playback", label: "Playback", y: 270, path: "M6 3l14 9-14 9z" },
+                        { key: "sound", label: "Sound", y: 304, path: "M11 4.7a.7.7 0 0 0-1.2-.5L6.4 7.6A1.4 1.4 0 0 1 5.4 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.4a1.4 1.4 0 0 1 1 .4l3.4 3.4a.7.7 0 0 0 1.2-.5zM16 9a5 5 0 0 1 0 6M19.4 18.4a9 9 0 0 0 0-12.8" },
+                        { key: "equalizer", label: "Equalizer", y: 338, path: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4" },
+                        { key: "lyrics", label: "Lyrics", y: 372, path: "M11 7.6l-6 8.2a1 1 0 0 0 .1 1.3l.8.8a1 1 0 0 0 1.3.1L15.1 12M16.5 21.2C15.5 20.5 14.4 20 13 20c-2.1 0-3.9 2.4-6 2s-2.8-3.4-1.5-4.5M11 7a5 5 0 1 0 10 0a5 5 0 1 0-10 0" },
+                        { key: "videos", label: "Music videos", y: 406, path: "M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3ZM6.2 5.3l3.1 3.9M12.4 3.4l3.1 4M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" },
+                        { key: "content", label: "Content & ratings", y: 440, path: "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" },
+                        { key: "advanced", label: "Advanced", y: 510, path: "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" },
+                    ]: Press {
+                        property <bool> on: root.category == item.key;
+                        property <color> ink: self.on || self.over ? G.ink : G.muted;
+                        x: 0; y: item.y * G.u; height: 32 * G.u; border-radius: 8 * G.u; background: self.on ? #ffffff17 : transparent; hover: self.on ? transparent : #ffffff0d; layer: 5; label: item.label; accessible-role: AccessibleRole.tab;
+                        clicked => { root.go-category(item.key); }
+                        Line-Icon { x: 12 * G.u; commands: item.path; ink: parent.on ? G.accent : parent.ink; }
+                        Text { x: 41 * G.u; text: item.label; font-family: G.semi; font-size: 13.5 * G.u; color: parent.ink; }
+                    }
+                }
+                HorizontalLayout {
+                    x: 260 * G.u; y: 0; height: 56 * G.u; spacing: 6 * G.u; alignment: start;
+                    Text { text: "Settings"; vertical-alignment: center; font-size: 14.5 * G.u; color: G.muted; }
+                    Icon { size: 14 * G.u; height: 56 * G.u; text: "\u{e06f}"; color: G.muted; }
+                    Text { text: root.category-name; vertical-alignment: center; font-family: G.semi; font-size: 14.5 * G.u; color: G.ink; }
+                }
+                Round { x: parent.width - 100 * G.u; y: 6 * G.u; layer: 5; icon: "\u{e151}"; size: 17 * G.u; label: "Search settings"; clicked => { root.go-category("search"); } }
+                Round { x: parent.width - 56 * G.u; y: 6 * G.u; layer: 5; icon: "\u{e1b2}"; size: 18 * G.u; label: "Close settings"; clicked => { root.back(); } }
+                Rows { x: 237 * G.u + (parent.width - 237 * G.u - root.set-w) / 2; y: 57 * G.u; width: root.set-w; height: parent.height - self.y; list: 4; layer: 5; rows: root.prefs; total: root.prefs-total; content-y <=> root.prefs-y; }
+                Thumb { x: parent.width - 8 * G.u; y: 60 * G.u; height: parent.height - 74 * G.u; y-now: root.prefs-y; total: root.prefs-total * G.u; }
+            }
+        }
+
+        // Now playing, over the pages.
+        if root.now-in > 0: Rectangle {
+            visible: !root.saver;
+            x: 0; y: root.top-h * (1 - root.now-in); width: root.w; height: root.top-h;
+            // Without lyrics to show, the cover stands in the middle (src/ui/nowplaying.rs).
+            property <float> alone: root.pane == "" && (root.art-only || (root.lyrics && root.lines.length == 0 && root.no-lyrics != "Loading lyrics…")) ? 1 : 0;
+            animate alone { duration: G.gpu ? 293ms : 0ms; easing: ease-in-out; }
+            property <length> column: (self.width - 64 * G.u) * (0.42 + 0.58 * self.alone);
+            // Alone it is a little smaller.
+            property <length> art: root.art-w + (min(root.art-w, (root.top-h - 96 * G.u) * 0.738) - root.art-w) * self.alone;
+            property <length> under: max(self.art, min(self.column, 320 * G.u));
+            property <length> cover-x: 32 * G.u + (self.column - self.art) / 2;
+            property <length> words-x: 32 * G.u + (self.column - self.under) / 2;
+            property <length> panel-x: 60 * G.u + (self.width - 64 * G.u) * 0.42;
+            property <length> panel-w: self.width - self.panel-x - 32 * G.u;
+            property <length> cover-y: 76 * G.u + max(0px, (self.height - 206 * G.u - self.art - 23 * G.u * self.alone) * 0.35);
+            property <length> foot: self.cover-y + self.art + 22 * G.u;
+            if G.gpu: Rectangle {
+                x: -root.left-edge; y: -root.top-edge; width: root.width; height: root.height; clip: true;
+                background: root.backdrop.width > 0 ? transparent : @linear-gradient(180deg, G.accent.mix(G.bg, 18%), G.bg);
+                if root.backdrop-fresh < 1 && root.backdrop-before.width > 0: Blur { width: root.width; height: root.height; source: root.backdrop-before; strength: root.dim-now-before; t: root.drift; }
+                if root.backdrop.width > 0: Blur { width: root.width; height: root.height; source: root.backdrop; strength: root.dim-now * root.backdrop-fresh; t: root.drift; }
+                Rectangle { background: @linear-gradient(180deg, #0000002e, #0000006b); }
+            }
+            Wall { }
+            Round { x: 22 * G.u; y: 20 * G.u; layer: 1; icon: "\u{e06d}"; ink: G.ink; label: "Close"; clicked => { root.now = false; } }
+
+            if G.gpu && root.cover.width > 0: Rectangle { x: parent.cover-x; y: parent.cover-y; width: parent.art; height: self.width; border-radius: 12 * G.u; background: G.bg; drop-shadow-offset-y: 12 * G.u; drop-shadow-blur: 60 * G.u; drop-shadow-color: #0000008c; }
+            if root.cover.width == 0: Rectangle { x: parent.cover-x; y: parent.cover-y; width: parent.art; height: self.width; border-radius: 12 * G.u; background: G.raised; }
+            if root.cover-fresh < 1 && root.cover-before.width > 0: Image { x: parent.cover-x; y: parent.cover-y; width: parent.art; height: self.width; source: root.cover-before; }
+            Image { x: parent.cover-x; y: parent.cover-y; width: parent.art; height: self.width; source: root.cover; opacity: root.cover-fresh; }
+            // Under the mouse the cover dims and offers play or pause.
+            over-cover := TouchArea {
+                x: parent.cover-x; y: parent.cover-y; width: parent.art; height: self.width; clicked => { root.toggle(); }
+                Spot { layer: 1; }
+                if self.has-hover: Rectangle {
+                    border-radius: 12 * G.u; background: #00000047;
+                    Rectangle { width: 76 * G.u; height: 76 * G.u; border-radius: 38 * G.u; background: #00000094; Solid { width: 37 * G.u; height: 37 * G.u; fill: white; commands: root.playing ? "M7 5h3.4v14H7zm6.6 0H17v14h-3.4z" : "M8 5v14l11-7z"; } }
+                }
+            }
+            title := Text { x: parent.words-x; y: parent.foot; width: min(self.preferred-width, parent.under - (song.explicit ? 34 * G.u : 0px)); text: song.title; font-family: G.bold; font-size: 28 * G.u; color: G.ink; overflow: elide; }
+            if song.explicit: Explicit { x: title.x + title.width + 9 * G.u; y: title.y + (title.height - self.height) / 2; size: 22 * G.u; }
+            to-artist := TouchArea {
+                x: parent.words-x; y: parent.foot + 31 * G.u; width: min(artist.preferred-width, parent.under); height: 34 * G.u;
+                clicked => { root.song-page("artist"); }
+                if song.artist-id != "": Spot { layer: 1; }
+                artist := Text { x: 0; width: parent.width; text: root.loading ? "Loading…" : song.artists; font-size: 17 * G.u; color: G.muted; overflow: elide; }
+            }
+            if self.alone > 0.5 && root.lines.length == 0: Text { x: parent.words-x; y: parent.foot + 94 * G.u; text: root.no-lyrics; font-size: 14 * G.u; color: G.muted; }
+
+            HorizontalLayout {
+                x: parent.width - 32 * G.u - self.width; y: 20 * G.u; width: self.preferred-width; height: 44 * G.u; spacing: 8 * G.u;
+                if root.has-lyrics: Chip { layer: 1; cell: { title: "Lyrics", on: root.lyrics && !root.art-only && root.pane == "" }; clicked => { root.art-only = root.lyrics && !root.art-only && root.pane == ""; root.lyrics = true; root.pane = ""; } }
+                Chip { layer: 1; cell: { title: "Up next", on: !root.lyrics && !root.art-only && root.pane == "" }; clicked => { root.art-only = !root.lyrics && !root.art-only && root.pane == ""; root.lyrics = false; root.pane = ""; } }
+                Chip { layer: 1; cell: { title: "Related", on: root.pane == "related" }; clicked => { root.art-only = root.pane == "related"; if root.pane == "related" { root.pane = ""; } else { root.song-page("related"); } } }
+                Chip { layer: 1; cell: { title: "Comments", on: root.pane == "comments" }; clicked => { root.art-only = root.pane == "comments"; if root.pane == "comments" { root.pane = ""; } else { root.song-page("comments"); } } }
+                Chip { layer: 1; cell: { title: "Song info", on: root.pane == "credits" }; clicked => { root.art-only = root.pane == "credits"; if root.pane == "credits" { root.pane = ""; } else { root.song-page("credits"); } } }
+            }
+            if root.pane != "": Rectangle {
+                x: parent.panel-x + 10 * G.u; y: 76 * G.u; width: parent.panel-w - 10 * G.u; height: parent.height - self.y;
+                Rows { x: 0; y: 0; width: parent.width - 13 * G.u; height: parent.height; list: 0; layer: 1; rows: root.page; total: root.page-total; content-y <=> root.page-y; }
+                Thumb { x: parent.width - 6 * G.u; y: 4 * G.u; height: parent.height - 8 * G.u; y-now: root.page-y; total: root.page-total * G.u; }
+            }
+            if !root.lyrics && !root.art-only && root.pane == "": Rectangle {
+                // The panels change with a short rise.
+                property <float> risen: 0;
+                animate risen { duration: G.gpu ? 293ms : 0ms; easing: cubic-bezier(0.215, 0.61, 0.355, 1); }
+                init => { self.risen = 1; }
+                x: parent.panel-x; y: 76 * G.u + 18 * G.u * (1 - self.risen); width: parent.panel-w - 13 * G.u; height: parent.height - 76 * G.u;
+                Autoplay { x: 0; y: -12 * G.u; layer: 1; on: root.autoplay; clicked => { root.toggle-autoplay(); } }
+                if root.queue-length > 1 && !root.queue-picking: Round { x: parent.width - 44 * G.u; y: -14 * G.u; layer: 1; icon: "\u{e18e}"; size: 17 * G.u; label: "Clear queue"; clicked => { root.clear-queue(); } }
+                if root.queue-length > 0 && root.signed-in && !root.queue-picking: Round { x: parent.width - 88 * G.u; y: -14 * G.u; layer: 1; icon: "\u{e23f}"; size: 17 * G.u; label: "Save queue to a playlist"; clicked => { root.queue-save(); } }
+                if root.queue-length > 0: Round { x: parent.width - 132 * G.u; y: -14 * G.u; layer: 1; icon: ""; label: "Select"; dot: root.queue-picking; clicked => { root.queue-select(); } Checks { width: 17 * G.u; height: 17 * G.u; fill: G.muted; } }
+                list := Rows { x: 0; y: 32 * G.u; height: parent.height - self.y; list: 1; layer: 1; rows: root.queue; total: root.queue-total; content-y <=> root.queue-y; }
+                Thumb { x: parent.width + 8 * G.u; y: 34 * G.u; height: parent.height - 38 * G.u; y-now: root.queue-y; total: root.queue-total * G.u; }
+                if root.queue-length == 0: Text { x: 0; y: 40 * G.u; text: "Search for a song and tap it to start."; font-size: 14 * G.u; color: G.muted; }
+            }
+
+            // The line being sung sits a little above the middle; the lines glide to it. Scrolled by
+            // hand, they stay where they were put until "Resume autoscroll".
+            // The controls take two lines where one has no room.
+            property <bool> stacked: self.panel-w < 800 * G.u;
+            property <length> tools-h: root.lyrics && root.pane == "" && root.lines.length > 0 ? (self.stacked ? 96 : 52) * G.u : 0px;
+            if root.lyrics && !root.art-only && root.pane == "" && root.lines.length > 0: Rectangle {
+                x: parent.panel-x + 10 * G.u; y: parent.height - parent.tools-h - 4 * G.u; width: parent.panel-w - 10 * G.u; height: parent.tools-h;
+                property <length> both: one.preferred-width + 8 * G.u + two.preferred-width;
+                property <bool> wrap: parent.stacked;
+                one := HorizontalLayout {
+                    x: parent.wrap ? (parent.width - self.width) / 2 : (parent.width - parent.both) / 2; y: 4 * G.u; width: self.preferred-width; height: 36 * G.u; spacing: 8 * G.u;
+                    if root.lyric-source != "": Choose { of: "Lyrics source"; text: root.lyric-source; clicked => { root.lyric("source"); } }
+                    Chip { layer: 1; cell: { title: "Earlier" }; label: "Show lyrics half a second earlier"; clicked => { root.lyric("earlier"); } }
+                    Chip { layer: 1; cell: { title: root.lyric-offset }; label: "Timing, press to reset"; clicked => { root.lyric("reset"); } }
+                    Chip { layer: 1; cell: { title: "Later" }; label: "Show lyrics half a second later"; clicked => { root.lyric("later"); } }
+                }
+                two := HorizontalLayout {
+                    x: parent.wrap ? (parent.width - self.width) / 2 : one.x + one.width + 8 * G.u; y: parent.wrap ? 48 * G.u : 4 * G.u; width: self.preferred-width; height: 36 * G.u; spacing: 8 * G.u;
+                    Chip { layer: 1; cell: { title: "Romanize", on: root.lyric-roman }; clicked => { root.lyric("roman"); } }
+                    Chip { layer: 1; cell: { title: "Translate", on: root.lyric-trans }; clicked => { root.lyric("trans"); } }
+                    if root.lyric-language != "": Choose { of: "Translation language"; text: root.lyric-language; clicked => { root.lyric("language"); } }
+                }
+            }
+            if root.lyrics && !root.art-only && root.pane == "": sing := Rectangle {
+                property <bool> synced: root.line >= 0;
+                property <bool> browsing;
+                property <duration> glide;
+                property <length> size: clamp(self.across * 0.0483 - 4.4 * G.u, 22 * G.u, 48 * G.u) * root.lyric-size;
+                property <length> across: root.w;
+                x: parent.panel-x + 10 * G.u; y: 76 * G.u; width: parent.panel-w - 10 * G.u; height: parent.height - 76 * G.u - parent.tools-h;
+                function center(line-y: length, line-h: length, how-long: duration) {
+                    if !self.browsing {
+                        self.glide = how-long;
+                        text.content-y = clamp(-(line-y + line-h / 2 - text.height * 0.37), text.height - text.content-height, 0px);
+                        self.glide = 0ms;
+                    }
+                }
+                text := Flickable {
+                    content-height: all.preferred-height;
+                    animate content-y { duration: parent.glide; easing: cubic-bezier(0.86, 0, 0.2, 1); }
+                    flicked => { parent.browsing = parent.synced; }
+                    property <int> pushed: G.pushes;
+                    changed pushed => { if G.push-list == 6 { parent.browsing = parent.synced; self.content-y = clamp(self.content-y - G.push, min(0px, self.height - self.content-height), 0px); } }
+                    all := VerticalLayout {
+                        width: parent.width;
+                        padding-top: sing.synced ? text.height * 0.3 : 0px; padding-bottom: sing.synced ? text.height * 0.6 : 40 * G.u;
+                        for words[i] in root.lines: line-box := Rectangle {
+                            property <bool> on: i == root.line;
+                            property <bool> next: i == root.line-next;
+                            changed next => { if self.next { self.to-middle(G.gpu ? 750ms : 0ms); } }
+                            function to-middle(how-long: duration) { sing.center(self.y, self.height, how-long); }
+                            // Its place is known once the lines are laid out.
+                            Timer { interval: 1ms; running: line-box.next && !line-box.placed; triggered => { line-box.placed = true; line-box.to-middle(0ms); } }
+                            property <bool> placed;
+                            height: said.preferred-height + (more.text == "" ? 0px : more.preferred-height) + 1.333 * sing.size;
+                            more := Text {
+                                x: 0; y: (line-box.height + said.preferred-height - self.preferred-height) / 2; width: parent.width; wrap: word-wrap; font-size: sing.size * 0.7;
+                                text: i < root.line-subs.length ? root.line-subs[i] : "";
+                                color: G.muted.with-alpha(said.color.alpha);
+                            }
+                            said := Text {
+                                x: 0; y: 0.667 * sing.size; height: self.preferred-height; width: parent.width; text: words; wrap: word-wrap; font-family: G.bold; font-size: sing.size;
+                                property <float> lit: !root-synced.on ? 0.85 : line-box.on ? 1 : 0.3;
+                                animate lit { duration: G.gpu ? 195ms : 0ms; }
+                                // The lines fade towards the edges (fade_edges in src/ui/karaoke.rs), each as a whole.
+                                property <bool> parts: line-box.on && root.by-word;
+                                color: white.with-alpha(!root-synced.on ? self.lit : (self.parts ? 0.35 : self.lit) * clamp((line-box.y + text.content-y + self.height) / (1.6 * sing.size), 0, 1) * clamp((text.height - line-box.y - text.content-y - 0.667 * sing.size) / (1.6 * sing.size), 0, 1));
+                            }
+                            if said.parts && root.word-lit < 1: Text {
+                                x: said.x; y: said.y; height: self.preferred-height; width: said.width; text: root.singing; wrap: word-wrap; font-family: G.bold; font-size: sing.size; color: white.with-alpha(root.word-lit);
+                            }
+                            if said.parts: Text {
+                                x: said.x; y: said.y; height: self.preferred-height; width: said.width; text: root.word-lit < 1 ? root.sung : root.singing; wrap: word-wrap; font-family: G.bold; font-size: sing.size; color: white;
+                            }
+                            TouchArea { enabled: root.line >= 0; clicked => { sing.browsing = false; root.sing-from(i); } }
+                        }
+                    }
+                }
+                if root.lines.length > 0: Spot { layer: 1; list: 6; value: 0; }
+                root-synced := Rectangle { width: 0px; height: 0px; property <bool> on: root.line >= 0; }
+                if root.lines.length == 0 && root.no-lyrics == "Loading lyrics…": Text { width: parent.width; text: root.no-lyrics; font-family: G.semi; font-size: 20 * G.u; color: G.muted; horizontal-alignment: TextHorizontalAlignment.center; wrap: word-wrap; }
+                if self.browsing: Press {
+                    y: parent.height - 76 * G.u; width: back-on.preferred-width + 36 * G.u; height: 44 * G.u; layer: 1; border-radius: 10 * G.u; border-width: 1px; border-color: #ffffff33; background: #3a363f; hover: #ffffff14; label: "Resume autoscroll";
+                    clicked => { parent.browsing = false; root.sing-from(-1); }
+                    back-on := Text { text: "Resume autoscroll"; font-family: G.semi; font-size: 17.5 * G.u; color: G.ink; }
+                }
+            }
+        }
+
+        // The player bar.
+        Rectangle {
+            y: root.top-h; height: 84 * G.u;
+            Rectangle { x: -root.left-edge; y: 0; width: root.width; height: root.height - root.top-edge - root.top-h; background: #0000008c; }
+            // Anywhere without a button of its own opens Now playing, as on the web page.
+            TouchArea {
+                enabled: song.id != ""; clicked => { root.now = !root.now; }
+                pointer-event(e) => { if e.kind == PointerEventKind.up && e.button == PointerEventButton.right && song.id != "" { root.song-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+            }
+            // Reaches above the bar, so that a finger finds the thin line, but not over what is above it.
+            seek := TouchArea {
+                property <float> held: clamp(self.mouse-x / self.width, 0, 1);
+                property <float> shown: self.pressed ? self.held : root.progress;
+                property <bool> hot: self.enabled && (self.pressed || self.has-hover);
+                enabled: song.id != "";
+                y: -10 * G.u; height: 26 * G.u;
+                accessible-role: slider; accessible-label: "Song position"; accessible-value: round(self.shown * 100);
+                clicked => { root.seek(self.held); }
+                if self.enabled: Spot { layer: 9; value: root.progress; }
+            }
+            Rectangle { x: 0; y: 0; height: (seek.hot ? 5 : 3) * G.u; background: #ffffff1f; Rectangle { x: 0; width: round(parent.width * seek.shown / 1px) * 1px; background: G.accent; } }
+            if seek.hot: Rectangle { x: parent.width * seek.shown - self.width / 2; y: 2.5 * G.u - self.height / 2; width: 14 * G.u; height: self.width; border-radius: self.width / 2; background: G.accent; }
+
+            property <length> words: max(0px, min(max(name.preferred-width + (song.explicit ? 17 * G.u : 0px), by.preferred-width), root.w / 2 - 363 * G.u));
+            property <bool> any: song.id != "";
+            if self.any: Press {
+                x: 16 * G.u; y: 16 * G.u; width: 60 * G.u; height: 60 * G.u; border-radius: 6 * G.u; layer: 9; label: "Open now playing";
+                clicked => { root.now = !root.now; }
+                Art { size: 60 * G.u; radius: 6 * G.u; cell: root.song; }
+                if self.over: Rectangle { border-radius: 6 * G.u; background: #00000073; Icon { text: root.now ? "\u{e06d}" : "\u{e070}"; color: white; } }
+            }
+            name := Text { x: 90 * G.u; y: 27 * G.u; width: min(self.preferred-width, parent.words - (song.explicit ? 17 * G.u : 0px)); text: song.title; font-family: G.semi; font-size: 15 * G.u; color: G.ink; overflow: elide; }
+            if self.any && song.explicit: Explicit { x: name.x + name.width + 4.8 * G.u; y: name.y + (name.height - self.height) / 2; size: 12 * G.u; }
+            by := Text { x: 90 * G.u; y: 47.5 * G.u; width: parent.words; text: root.loading ? "Loading…" : song.by; font-size: 13.5 * G.u; color: G.muted; overflow: elide; }
+            // The artist and the album under the song open their pages.
+            bar-artist := TouchArea {
+                x: 90 * G.u; y: 44 * G.u; width: min(measure.preferred-width, parent.words); height: 24 * G.u; enabled: song.artist-id != "" && !root.loading; mouse-cursor: self.enabled ? pointer : default;
+                clicked => { root.song-page("artist"); }
+                if bar-artist.enabled: Spot { layer: 9; }
+                measure := Text { x: 0; y: 3.5 * G.u; width: parent.width; visible: bar-artist.has-hover; text: song.artists; font-size: 13.5 * G.u; color: G.ink; overflow: elide; }
+            }
+            if song.album-id != "" && !root.loading && bar-artist.width < by.width - 30 * G.u: TouchArea {
+                x: 90 * G.u + bar-artist.width; y: 44 * G.u; width: by.preferred-width - bar-artist.width < by.width - bar-artist.width ? by.preferred-width - bar-artist.width : by.width - bar-artist.width; height: 24 * G.u; mouse-cursor: pointer;
+                clicked => { root.song-page("album"); }
+                Spot { layer: 9; }
+            }
+            if self.any: Heart { x: 93 * G.u + parent.words; y: 24 * G.u; layer: 9; on: root.rating == "like"; label: self.on ? "Remove like" : "Like"; clicked => { root.rate("like"); } }
+            if self.any && !root.hide-dislike: Thumb-Down { x: 129 * G.u + parent.words; y: 24 * G.u; layer: 9; size: 19 * G.u; on: root.rating == "dislike"; label: self.on ? "Remove dislike" : "Dislike"; clicked => { root.rate("dislike"); } }
+            if self.any: Round { x: (root.hide-dislike ? 129 : 165) * G.u + parent.words; y: 24 * G.u; layer: 9; icon: "\u{e0b7}"; size: 18 * G.u; label: "More"; clicked(x, y) => { root.song-menu(x, y); } }
+
+            property <length> mid: root.w / 2 - 22 * G.u;
+            Round { x: parent.mid - 123 * G.u; y: 24 * G.u; layer: 9; icon: "\u{e15e}"; size: 18 * G.u; label: "Shuffle"; clicked => { root.send("shuffle"); } }
+            Round { x: parent.mid - 64 * G.u; y: 24 * G.u; layer: 9; icon: "\u{e15f}"; ink: G.ink; label: "Previous"; clicked => { root.send("prev"); } }
+            Press {
+                property <length> size: (G.gpu && self.down ? 42.3 : G.gpu && self.over ? 48.3 : 46) * G.u;
+                animate size { duration: G.quick; }
+                x: root.w / 2 - 23 * G.u; y: 23 * G.u; width: 46 * G.u; height: 46 * G.u; layer: 9; glow: transparent;
+                label: root.playing ? "Pause" : "Play"; clicked => { root.toggle(); }
+                Rectangle { width: parent.size; height: parent.size; border-radius: self.width / 2; background: parent.down ? #cfcfcf : parent.over ? white : #f0f0f0; }
+                if !root.loading: Solid { width: 22 * G.u; height: 22 * G.u; fill: G.on-ink; commands: root.playing ? "M7 5h3.4v14H7zm6.6 0H17v14h-3.4z" : "M8 5v14l11-7z"; }
+                // A song still loading: an arc turns.
+                if root.loading: Path {
+                    width: 20 * G.u; height: 20 * G.u; viewbox-width: 20; viewbox-height: 20; stroke: G.on-ink; stroke-width: 2.5 * G.u;
+                    property <angle> turned: G.sweep * 720deg;
+                    MoveTo { x: 10 + 8.75 * cos(parent.turned); y: 10 + 8.75 * sin(parent.turned); }
+                    ArcTo { x: 10 + 8.75 * cos(parent.turned + 180deg); y: 10 + 8.75 * sin(parent.turned + 180deg); radius-x: 8.75; radius-y: 8.75; sweep: true; }
+                }
+            }
+            Round { x: parent.mid + 64 * G.u; y: 24 * G.u; layer: 9; icon: "\u{e160}"; ink: G.ink; label: "Next"; clicked => { root.send("next"); } }
+            Round { x: parent.mid + 123 * G.u; y: 24 * G.u; layer: 9; icon: root.repeat == "one" ? "\u{e1fd}" : "\u{e146}"; size: 18 * G.u; ink: root.repeat == "off" ? G.muted : G.ink; dot: root.repeat != "off"; label: "Repeat: " + root.repeat; clicked => { root.send("repeat"); } }
+
+            // With nothing playing there is no time to show.
+            time := Press {
+                visible: parent.any; reach: parent.any ? 44 * G.u : 0px;
+                x: root.w - 319 * G.u - self.width; y: 24 * G.u; width: shown.preferred-width; height: 44 * G.u; layer: 9; glow: transparent; label: root.show-left ? "Show time played" : "Show time remaining";
+                clicked => { root.show-left = !root.show-left; }
+                shown := Text { text: (root.show-left ? "-" + root.left : root.elapsed) + " / " + root.length; font-size: 13 * G.u; color: G.muted; }
+            }
+            if root.quality != "": Quality { x: time.x - 6 * G.u - self.width; y: 33 * G.u; height: 26 * G.u; text: root.quality; lossless: root.lossless; size: 11.5 * G.u; most: time.x - 6 * G.u - root.w / 2 - 153 * G.u; pick: root.quality-pick; layer: 9; clicked(x, y) => { root.versions(x, y); } }
+            Round { x: root.w - 315 * G.u; y: 24 * G.u; layer: 9; light: 32 * G.u; icon: root.volume == 0 ? "\u{e1ac}" : root.volume < 0.5 ? "\u{e1aa}" : "\u{e1ab}"; size: 18 * G.u; label: root.volume == 0 ? "Unmute" : "Mute"; clicked => { root.mute(); } }
+            Bar { x: root.w - 274 * G.u; y: 24 * G.u; width: 90 * G.u; height: 44 * G.u; layer: 9; live: true; value: root.volume; label: "Volume"; moved(to) => { root.set-volume(to); } }
+            Round { x: root.w - 176 * G.u; y: 24 * G.u; layer: 9; icon: "\u{e210}"; size: 18 * G.u; ink: root.output-lit ? G.ink : G.muted; dot: root.output-lit; label: "Audio output"; clicked(x, y) => { root.outputs(x, y); } }
+            if root.has-lyrics: Round { x: root.w - 136 * G.u; y: 24 * G.u; layer: 9; icon: "\u{e349}"; size: 18 * G.u; dot: root.now && root.lyrics && root.pane == ""; ink: self.dot ? G.ink : G.muted; label: "Lyrics"; clicked => { if self.dot { root.now = false; } else if song.id != "" { root.pane = ""; root.art-only = false; root.lyrics = true; root.now = true; } } }
+            Round { x: root.w - 96 * G.u; y: 24 * G.u; layer: 9; icon: "\u{e2e0}"; size: 18 * G.u; dot: root.now ? !root.lyrics : root.drawer; ink: self.dot ? G.ink : G.muted; label: "Queue"; clicked => { root.art-only = false; if root.now { if root.lyrics || root.pane != "" { root.pane = ""; root.lyrics = false; } else { root.now = false; } } else { root.drawer = !root.drawer; } } }
+            Round { x: root.w - 56 * G.u; y: 24 * G.u; layer: 9; icon: root.now ? "\u{e06d}" : "\u{e070}"; size: 18 * G.u; dot: root.now; ink: self.dot ? G.ink : G.muted; label: "Now playing"; clicked => { if song.id != "" { root.now = !root.now; } } }
+            // The page under Settings is darker, and so is this, which still works.
+            if root.settings && !root.now: Rectangle { x: -root.left-edge; y: 0; width: root.width; height: root.height - root.top-edge - root.top-h; background: #00000073; }
+        }
+
+        // What can be done with the songs picked on the page.
+        if root.picking && (!root.now || root.queue-picking): Rectangle {
+            property <bool> tight: root.area-w < (root.pick-tools.length > 5 ? 1080 : 900) * G.u;
+            x: root.side-w + 24 * G.u + (root.area-w - self.width) / 2; y: root.top-h - 18 * G.u - self.height; width: tools.preferred-width + 30 * G.u; height: 60 * G.u;
+            border-radius: 14 * G.u; background: G.menu; drop-shadow-blur: G.gpu ? 24 * G.u : 0px; drop-shadow-offset-y: 8 * G.u; drop-shadow-color: #00000073;
+            accessible-role: groupbox; accessible-label: "Selected songs";
+            Wall { }
+            tools := HorizontalLayout {
+                x: 20 * G.u; width: self.preferred-width; height: 60 * G.u; spacing: 8 * G.u; padding-top: 8 * G.u; padding-bottom: 8 * G.u;
+                Text { text: root.picked; font-family: G.semi; font-size: 14 * G.u; color: G.ink; vertical-alignment: center; }
+                Rectangle { width: 2 * G.u; }
+                for tool in root.pick-tools: Chip { pill: true; bare: tight; path: tool.by; cell: { title: tool.title, on: tool.on }; label: tool.title; clicked => { root.pick(tool.kind); } }
+                Round { light: 38 * G.u; icon: "\u{e1b2}"; size: 18 * G.u; label: "Done selecting"; clicked => { root.pick("done"); } }
+            }
+        }
+
+        if root.menu: Wall {
+            width: root.w; height: root.h;
+            clicked => { root.menu = false; }
+            Rectangle {
+                property <length> head: (root.menu-text != "" ? 58 : 38) * G.u;
+                property <length> all: (root.choices.length > 0 ? root.choices[root.choices.length - 1].y + 38 : 0) * G.u + (root.menu-switch ? 76 * G.u : 0px);
+                width: (root.menu-title == "Audio quality" ? 380 : 280) * G.u; height: min(self.head + self.all + 6 * G.u, root.h - 16 * G.u);
+                x: clamp(root.menu-x - root.left-edge - self.width, 8 * G.u, root.w - self.width - 8 * G.u);
+                y: clamp(root.menu-y - root.top-edge, 8 * G.u, root.h - self.height - 8 * G.u);
+                border-radius: 14 * G.u; background: G.menu; drop-shadow-blur: G.gpu ? 20 * G.u : 0px; drop-shadow-offset-y: 8 * G.u; drop-shadow-color: #00000080;
+                Wall { }
+                Text { x: 19 * G.u; y: 14 * G.u; width: parent.width - 38 * G.u; text: root.menu-title; font-family: G.bold; font-size: 14 * G.u; color: G.ink; overflow: elide; }
+                if root.menu-text != "": Text { x: 19 * G.u; y: 36 * G.u; width: parent.width - 38 * G.u; text: root.menu-text; font-size: 12 * G.u; color: G.muted; overflow: elide; }
+                flick := Flickable {
+                    x: 6 * G.u; y: parent.head; width: parent.width - 12 * G.u; height: parent.height - parent.head - 6 * G.u; content-height: parent.all;
+                    property <int> asked: G.probe;
+                    changed asked => { G.here(-1, 5, -1, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                    property <int> pushed: G.pushes;
+                    changed pushed => { if G.push-list == 5 { self.content-y = clamp(self.content-y - G.push, self.height - self.content-height, 0px); } }
+                    for choice[i] in root.choices: Press {
+                        property <bool> switch: choice.about != "";
+                        y: choice.y * G.u; height: (self.switch ? 114 : 36) * G.u; border-radius: 8 * G.u; glow: #ffffff33; hover: self.switch ? transparent : #ffffff1f; layer: 2; list: 5; label: choice.label;
+                        clicked => { root.choose(i); }
+                        if choice.rule: Rectangle { x: 13 * G.u; y: -7 * G.u; width: parent.width - 26 * G.u; height: 1px; background: #ffffff1a; }
+                        if choice.icon != "" && choice.mark == 0: Solid { x: 11 * G.u; width: 16 * G.u; height: 16 * G.u; fill: G.muted; commands: choice.icon; }
+                        // Outlines, and filled where the song is liked or disliked.
+                        if choice.mark == 1: Icon { x: 11 * G.u; size: 16 * G.u; text: "\u{e0f2}"; color: G.muted; }
+                        if choice.mark == 2: Icon { x: 11 * G.u; size: 16 * G.u; text: "\u{e189}"; color: G.muted; }
+                        if choice.mark == 3: Solid { x: 11 * G.u; width: 16 * G.u; height: 16 * G.u; fill: G.red; commands: G.heart; }
+                        if choice.mark == 4: Solid { x: 11 * G.u; width: 16 * G.u; height: 16 * G.u; fill: G.muted; commands: G.thumb-down; }
+                        if !self.switch: Text { x: (choice.icon != "" ? 38 : 13) * G.u; width: parent.width - self.x - (choice.on ? 36 : 10) * G.u; text: choice.label; font-family: choice.on ? G.semi : "Inter"; font-size: 14 * G.u; color: G.ink; overflow: elide; }
+                        if choice.on && !self.switch && choice.icon == "": Icon { x: parent.width - 30 * G.u; size: 16 * G.u; text: "\u{e06c}"; }
+                        if self.switch: Rectangle {
+                            Rectangle { x: -6 * G.u; y: 6 * G.u; width: parent.width + 12 * G.u; height: 1px; background: #ffffff1a; }
+                            Text { x: 13 * G.u; y: 16 * G.u; text: choice.label; font-family: G.semi; font-size: 14.5 * G.u; color: G.ink; }
+                            Text { x: 13 * G.u; y: 36 * G.u; width: parent.width - 86 * G.u; height: 80 * G.u; text: choice.about; font-size: 11.5 * G.u; color: G.muted; wrap: word-wrap; overflow: elide; }
+                            Rectangle {
+                                x: parent.width - 57 * G.u; width: 44 * G.u; height: 26 * G.u; border-radius: 13 * G.u; background: choice.on ? G.accent : #ffffff29;
+                                Rectangle { x: (choice.on ? 21 : 3) * G.u; width: 20 * G.u; height: self.width; border-radius: self.width / 2; background: choice.on ? G.knob : white; }
+                            }
+                        }
+                    }
+                }
+                Thumb { x: parent.width - 6 * G.u; y: flick.y; height: flick.height; y-now: flick.content-y; total: flick.content-height; }
+            }
+        }
+
+        if root.question: Wall {
+            width: root.w; height: root.h;
+            clicked => { root.question = false; }
+            Rectangle { x: -root.left-edge; y: -root.top-edge; width: root.width; height: root.height; background: #0000008c; }
+            Rectangle {
+                width: 400 * G.u; height: asked.preferred-height + 116 * G.u + (root.menu-text != "" ? meaning.preferred-height + 10 * G.u : 0px) + (root.asks ? 58 * G.u : 0px);
+                y: (root.h - (root.keyboard ? 290 * G.u : 0px) - self.height) / 2;
+                border-radius: 14 * G.u; background: #1c1c1c; border-width: 1px; border-color: #ffffff14;
+                Wall { }
+                asked := Text { x: 26 * G.u; y: 24 * G.u; width: parent.width - 52 * G.u; text: root.menu-title; font-family: G.bold; font-size: 22 * G.u; color: G.ink; wrap: word-wrap; }
+                meaning := Text { x: 26 * G.u; y: asked.y + asked.height + 10 * G.u; width: parent.width - 52 * G.u; text: root.menu-text; font-size: 14 * G.u; color: G.muted; wrap: word-wrap; }
+                if root.asks: Rectangle {
+                    x: 26 * G.u; y: asked.y + asked.height + 14 * G.u; width: parent.width - 52 * G.u; height: 44 * G.u; border-radius: 10 * G.u; background: #ffffff17; border-width: 1px; border-color: words.has-focus ? #ffffff40 : transparent;
+                    words := TextInput {
+                        x: 14 * G.u; width: parent.width - 28 * G.u; height: parent.height; vertical-alignment: center; single-line: true;
+                        font-size: 15 * G.u; color: G.ink; selection-background-color: #ffffff40; selection-foreground-color: G.ink;
+                        text <=> root.answer; accessible-role: text-input; accessible-label: root.menu-title;
+                        init => { self.focus(); self.select-all(); root.type-here(); }
+                        accepted => { root.answered(); }
+                        key-pressed(event) => { if event.text == Key.Escape { root.question = false; return accept; } return reject; }
+                    }
+                    TouchArea { clicked => { words.focus(); root.type-here(); } }
+                }
+                HorizontalLayout {
+                    x: parent.width - self.width - 26 * G.u; y: parent.height - 64 * G.u; width: self.preferred-width; height: 44 * G.u; spacing: 8 * G.u;
+                    Chip { pill: true; layer: 2; cell: { title: "Cancel" }; clicked => { root.question = false; } }
+                    Chip { pill: true; yes: true; layer: 2; cell: { title: root.yes }; clicked => { root.answered(); } }
+                }
+            }
+        }
+
+        if root.keyboard && root.typing: Rectangle { x: -root.left-edge; y: root.h - 290 * G.u; width: root.width; height: root.height - root.top-edge - self.y; background: #1c1c1c; }
+        if root.keyboard && root.typing: Keyboard { x: 0; y: root.h - self.height; width: root.w; height: 290 * G.u; closed => { root.keyboard = false; } }
+
+        if root.message != "": Rectangle {
+            property <float> risen: 0;
+            animate risen { duration: G.gpu ? 163ms : 0ms; easing: cubic-bezier(0.215, 0.61, 0.355, 1); }
+            init => { self.risen = 1; }
+            y: root.top-h - (root.picking && !root.now ? 92 : 18) * G.u - self.height + 14 * G.u * (1 - self.risen); width: min(note.preferred-width + 36 * G.u, 520 * G.u); height: note.preferred-height + 24 * G.u;
+            border-radius: 12 * G.u; background: G.menu;
+            note := Text { width: min(self.preferred-width, 484 * G.u); text: root.message; font-size: 14 * G.u; color: G.ink; wrap: word-wrap; horizontal-alignment: center; }
+        }
+
+        if root.trouble != "": Wall {
+            width: root.w; height: root.h;
+            Rectangle { x: -root.left-edge; y: -root.top-edge; width: root.width; height: root.height; background: #0c0a0ee6; }
+            VerticalLayout {
+                width: min(560 * G.u, parent.width - 40 * G.u); height: self.preferred-height; spacing: 10 * G.u;
+                Text { text: root.trouble; font-family: G.bold; font-size: 26 * G.u; color: G.ink; wrap: word-wrap; horizontal-alignment: center; }
+                Text { text: root.remedy; font-size: 15 * G.u; color: G.muted; wrap: word-wrap; horizontal-alignment: center; }
+            }
+        }
+
+        // The picture's size. What to press is in the middle, where every TV shows it.
+        if root.fitting: Wall {
+            width: root.w; height: root.h;
+            Rectangle { x: -root.left-edge; y: -root.top-edge; width: root.width; height: root.height; background: #000000b3; }
+            Rectangle { border-width: 4 * G.u; border-color: #ffd60a; }
+            for corner in [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 0, y: 1 }, { x: 1, y: 1 }]: Rectangle {
+                x: corner.x * (root.w - self.width); y: corner.y * (root.h - self.height); width: 36 * G.u; height: 36 * G.u; background: #ffd60a;
+            }
+            Rectangle {
+                width: 660 * G.u; height: 474 * G.u; border-radius: 14 * G.u; background: #1c1c1c; border-width: 1px; border-color: #ffffff29;
+                VerticalLayout {
+                    x: 32 * G.u; y: 28 * G.u; width: parent.width - 64 * G.u; height: self.preferred-height; spacing: 8 * G.u;
+                    Text { text: "Fit to screen"; font-family: G.bold; font-size: 26 * G.u; color: G.ink; horizontal-alignment: center; }
+                    Text { text: "Press − until you see the whole yellow frame, with its four corners. Is one side still cut off? Move the picture with the arrows."; font-size: 15 * G.u; color: G.muted; horizontal-alignment: center; wrap: word-wrap; }
+                }
+                for line[i] in [
+                    { label: "Size", now: max(root.fit-w, root.fit-h), less: "smaller", more: "larger", least: min(root.fit-w, root.fit-h) },
+                    { label: "Width", now: root.fit-w, less: "narrower", more: "wider", least: root.fit-w },
+                    { label: "Height", now: root.fit-h, less: "lower", more: "taller", least: root.fit-h },
+                ]: Rectangle {
+                    x: 40 * G.u; y: (146 + i * 66) * G.u; width: 340 * G.u; height: 56 * G.u;
+                    Text { x: 0; text: line.label; font-family: G.semi; font-size: 17 * G.u; color: G.ink; }
+                    Fit-Key { x: 90 * G.u; label: line.label + ": less"; off: line.least <= 80; clicked => { root.fit-by(line.less); } }
+                    Text { x: 158 * G.u; width: 92 * G.u; text: line.now + "%"; font-family: G.bold; font-size: 24 * G.u; color: G.ink; horizontal-alignment: center; }
+                    Fit-Key { x: 254 * G.u; icon: "\u{e13d}"; label: line.label + ": more"; off: line.now >= 100; clicked => { root.fit-by(line.more); } }
+                }
+                for key in [
+                    { icon: "\u{e070}", x: 1, y: 0, way: "up", off: root.fit-y <= root.fit-h - 100 }, { icon: "\u{e06e}", x: 0, y: 1, way: "left", off: root.fit-x <= root.fit-w - 100 },
+                    { icon: "\u{e06f}", x: 2, y: 1, way: "right", off: root.fit-x >= 100 - root.fit-w }, { icon: "\u{e06d}", x: 1, y: 2, way: "down", off: root.fit-y >= 100 - root.fit-h },
+                ]: Fit-Key { x: (420 + key.x * 66) * G.u; y: (146 + key.y * 66) * G.u; icon: key.icon; label: "Move " + key.way; off: key.off; clicked => { root.fit-by(key.way); } }
+                HorizontalLayout {
+                    x: (parent.width - self.width) / 2; y: 362 * G.u; width: self.preferred-width; height: 48 * G.u; spacing: 10 * G.u;
+                    Chip { layer: 4; cell: { title: "Reset" }; clicked => { root.fit-by("whole"); } }
+                    Chip { layer: 4; cell: { title: "Done", on: true }; clicked => { root.fit-by("done"); } }
+                }
+                Text { y: parent.height - 48 * G.u; width: parent.width; horizontal-alignment: center; text: "Keyboard: − and + for the size, arrows to move, Shift and arrows for width and height,\nEnter when done. Ctrl and − opens this again."; font-size: 12.5 * G.u; color: G.muted; }
+            }
+        }
+    }
+
+    // Over everything. It takes the first press and does nothing with it but end.
+    if root.saver: hush := Wall {
+        property <length> from-x: -1px;
+        property <length> from-y;
+        property <length> now-x: self.mouse-x;
+        changed has-hover => { if self.has-hover { self.from-x = self.mouse-x; self.from-y = self.mouse-y; } }
+        // A mouse that only trembles leaves it be.
+        changed now-x => {
+            if self.from-x < 0px { self.from-x = self.mouse-x; self.from-y = self.mouse-y; }
+            else if abs(self.mouse-x - self.from-x) + abs(self.mouse-y - self.from-y) > 16px { root.wake(); }
+        }
+        clicked => { root.wake(); }
+        property <bool> song-on: root.playing && root.song.title != "";
+        Rectangle { background: #000000; }
+        if hush.song-on && root.backdrop.width > 0: Image { x: 0; y: 0; width: root.width; height: root.height; source: root.backdrop; image-fit: ImageFit.cover; opacity: 0.45; }
+        group := Rectangle {
+            property <bool> on: hush.song-on;
+            width: 520 * G.u; height: (self.on ? 500 : 150) * G.u;
+            x: root.left-edge + 30 * G.u + (root.w - self.width - 60 * G.u) * root.saver-x;
+            y: root.top-edge + 30 * G.u + (root.h - self.height - 60 * G.u) * root.saver-y;
+            opacity: root.saver-shown ? (self.on ? 1 : 0.5) : 0;
+            animate opacity { duration: G.gpu ? 600ms : 0ms; }
+            if group.on: Rectangle {
+                if root.cover.width > 0: Image { x: (parent.width - self.width) / 2; y: 0; width: 240 * G.u; height: self.width; source: root.cover; opacity: 0.6; }
+                Text { y: 260 * G.u; width: parent.width; text: root.song.title; font-family: G.bold; font-size: 28 * G.u; color: #ffffffb3; horizontal-alignment: center; overflow: elide; }
+                Text { y: 300 * G.u; width: parent.width; text: root.song.artists; font-size: 18 * G.u; color: #ffffff80; horizontal-alignment: center; overflow: elide; }
+                Text { y: 346 * G.u; width: parent.width; text: root.saver-time; font-family: G.bold; font-size: 72 * G.u; color: #ffffff99; horizontal-alignment: center; }
+                Rectangle { x: 100 * G.u; y: 450 * G.u; width: parent.width - 200 * G.u; height: 2 * G.u; background: #ffffff1f;
+                    Rectangle { x: 0; width: parent.width * clamp(root.saver-progress, 0, 1); background: #ffffff73; }
+                }
+            }
+            if !group.on: Rectangle {
+                Text { y: 0; width: parent.width; text: root.saver-time; font-family: G.bold; font-size: 96 * G.u; color: #ffffffb3; horizontal-alignment: center; }
+                Text { y: 118 * G.u; width: parent.width; text: root.saver-date; font-size: 20 * G.u; color: #ffffff99; horizontal-alignment: center; }
+            }
+        }
+    }
+
+    // Where keys and a remote are.
+    if root.ring && !root.fitting: Rectangle {
+        x: root.ring-x - 2 * G.u; y: root.ring-y - 2 * G.u; width: root.ring-w + 4 * G.u; height: root.ring-h + 4 * G.u;
+        border-width: (root.ring-held ? 4 : 2.5) * G.u; border-color: root.ring-held ? G.accent : G.ink; border-radius: min(10 * G.u, self.height / 2);
+    }
+}

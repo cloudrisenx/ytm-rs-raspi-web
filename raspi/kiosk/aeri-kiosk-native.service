@@ -1,0 +1,35 @@
+[Unit]
+Description=Music dashboard on the HDMI screen, without a browser
+After=aeri.service systemd-user-sessions.service getty@tty1.service
+Wants=aeri.service
+Conflicts=getty@tty1.service aeri-kiosk.service aeri-kiosk-vnc.service
+
+[Service]
+# The same user as in aeri.service: only that user can read the key the player lets the screen in by.
+User=pi
+# The screen, and touch, mouse and keyboard.
+SupplementaryGroups=video render input
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+StandardInput=tty-fail
+# The screen must never take time from the music.
+Nice=10
+CPUWeight=20
+IOSchedulingClass=idle
+# Drawn by the graphics chip. If the screen stays black: linuxkms-software, by the processor.
+Environment=SLINT_BACKEND=linuxkms-femtovg
+# One heap for all threads: about 8 MB less memory.
+Environment=MALLOC_ARENA_MAX=1
+# If aeri.service sets AERI_PORT or YTM_DATA_DIR, set the same here.
+ExecStart=/home/pi/aeri-kiosk
+Restart=always
+RestartSec=5
+# Settings > Kiosk > Exit kiosk ends it with 42: it stays ended, and the text console comes back.
+# The "+" runs that one line as root, which starting the console needs.
+SuccessExitStatus=42
+RestartPreventExitStatus=42
+ExecStopPost=+/bin/sh -c '[ "$$EXIT_STATUS" != 42 ] || systemctl start --no-block getty@tty1.service'
+
+[Install]
+WantedBy=multi-user.target

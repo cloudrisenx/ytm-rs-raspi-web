@@ -1,0 +1,35 @@
+[package]
+name = "aeri-kiosk"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "The player on a screen plugged into the Pi, drawn straight to it without a browser or a desktop"
+
+[features]
+default = ["screen", "wayland", "gpu"]
+# Straight to the screen (DRM), with touch, mouse and keyboard through libinput.
+screen = ["slint/backend-linuxkms-noseat"]
+# In cage, a Wayland compositor for one program, so that VNC can show and use the same screen.
+wayland = ["slint/backend-winit-wayland"]
+# Drawn by the graphics chip (OpenGL ES 2, a Pi 2 has it). SLINT_BACKEND=linuxkms-software draws with the processor.
+gpu = ["slint/renderer-femtovg"]
+# In a window instead, to try it on a computer.
+window = ["slint/backend-winit-x11"]
+
+[dependencies]
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "renderer-software", "software-renderer-systemfonts", "software-renderer-path"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+serde_json = "1"
+ureq = { version = "3", default-features = false }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+
+# Its own, apart from the player's.
+[workspace]

@@ -1,0 +1,38 @@
+[Unit]
+Description=Music dashboard on the HDMI screen, also shown and used over VNC
+After=aeri.service systemd-user-sessions.service getty@tty1.service
+Wants=aeri.service
+Conflicts=getty@tty1.service aeri-kiosk.service aeri-kiosk-native.service
+
+[Service]
+# The same user as in aeri.service: only that user can read the key the player lets the screen in by.
+User=pi
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+StandardInput=tty-fail
+UtmpIdentifier=tty1
+UtmpMode=user
+# The screen must never take time from the music.
+Nice=10
+CPUWeight=20
+IOSchedulingClass=idle
+Environment=SLINT_BACKEND=winit-software SLINT_FULLSCREEN=1 WLR_RENDERER=pixman
+# A Pi with no mouse, keyboard or touch plugged in is what VNC is for.
+Environment=WLR_LIBINPUT_NO_DEVICES=1
+# wayvnc lets in only the user whose desktop this is.
+Environment=XDG_SESSION_TYPE=wayland
+# How it is reached and who may sign in: ~/.config/wayvnc/config (wayvnc.conf here). Its key is made once.
+ExecStartPre=/bin/sh -c 'cd ~/.config/wayvnc && { [ -e rsa_key.pem ] || ssh-keygen -q -m PEM -t rsa -b 3072 -N "" -f rsa_key.pem; }'
+ExecStart=/usr/bin/cage -s -- /bin/sh -c 'wayvnc & exec /home/pi/aeri-kiosk'
+Restart=always
+RestartSec=5
+# Settings > Kiosk > Exit kiosk ends it with 42: it stays ended, and the text console comes back.
+# The "+" runs that one line as root, which starting the console needs.
+SuccessExitStatus=42
+RestartPreventExitStatus=42
+ExecStopPost=+/bin/sh -c '[ "$$EXIT_STATUS" != 42 ] || systemctl start --no-block getty@tty1.service'
+
+[Install]
+WantedBy=multi-user.target

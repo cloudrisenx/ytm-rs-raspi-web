@@ -1,0 +1,369 @@
+// The web page's colors and sizes (raspi/web/app.css), and the small parts every page is made of.
+// Inter's heavier cuts name themselves as families of their own, so a weight alone never finds them.
+import "../../../assets/fonts/Inter-Regular.ttf";
+import "../../../assets/fonts/Inter-SemiBold.ttf";
+import "../../../assets/fonts/Inter-ExtraBold.ttf";
+// assets/fonts/lucide.ttf with each glyph's left side bearing set to its xMin: it says 0 for all of
+// them, which the app's renderer ignores and Slint's does not (icons sat up to 4 px to the left).
+import "lucide.ttf";
+
+export enum Kind { title, chips, heading, cards, song, grid, moods, top, album, artist, local, file, suggest, note, label, set, range, bands, who, code, person, wait, tools }
+
+// A song, a card, a chip or a button: whatever can be pressed in a row.
+export struct Cell {
+    kind: string, id: string, title: string, by: string,
+    artists: string, artist-id: string, album: string, album-id: string,
+    time: string, plays: string, number: string,
+    round: bool, on: bool, liked: bool, disliked: bool, explicit: bool,
+    // In the queue, but passed over: it or its artist is hidden.
+    skipped: bool,
+    // One of the account's uploads.
+    upload: bool,
+    // In the account's library: 0 where that isn't known, 1 no, 2 yes.
+    saved: int,
+    // Its place in one's own playlist, and in the list the page was given.
+    set-id: string, at: int,
+    // While songs are being picked: 1 not picked, 2 picked.
+    pick: int,
+    cover: image, color: color,
+    // Where a slider stands, 0 to 1, and where its filled part starts.
+    value: float, from: float,
+}
+
+export struct Row {
+    kind: Kind, n: int, block: int, y: float, h: float,
+    title: string, text: string, about: string,
+    cells: [Cell], arrows: bool, left: bool, right: bool,
+    // Of a shelf: how many cards lie under each other, and the column in front. Of buttons: how many
+    // the first line has. Of a heading and of chips: how far down in the row they lie.
+    deep: int, at: int,
+    // Of a card of Settings: its ends, and a row that can't be used now.
+    first: bool, last: bool, off: bool,
+}
+
+// `about`: what it does, under it, with a switch beside. `y`: how far down it lies; `rule`: a line over it.
+// `mark`: 1 a liked heart, 2 a disliked thumb, both filled. `head`: only a heading, not to be pressed.
+export struct Choice { icon: string, label: string, on: bool, about: string, y: float, rule: bool, mark: int, head: bool }
+
+export global G {
+    // The app's name; its picture is icon.png.
+    out property <string> app: "Music RasPi";
+    // Everything follows the screen: 1px on a screen of 1280x720.
+    in-out property <length> u: 1px;
+    in-out property <color> accent: #ff3048;
+    in-out property <color> on-accent: white;
+    in-out property <color> lit: #ff3048;
+    in-out property <string> current;
+    in-out property <int> at: -1;
+    // Where the light passing over a page still loading is, 0 to 1.
+    in-out property <float> sweep;
+    in property <bool> waiting;
+    // The graphics chip draws: moving things can move on every frame.
+    in property <bool> gpu;
+    // As the web page: what a press or the mouse changes fades in this time.
+    out property <duration> quick: root.gpu ? 98ms : 0ms;
+    // Keys or a remote move about: what else waits for the mouse shows.
+    in-out property <bool> keyed;
+    in property <bool> no-dislike;
+    in-out property <color> knob: white;
+    // Steps while a song plays, five a second: the bars on its cover.
+    in-out property <int> beat;
+    // Counts the questions for what can be pressed now (keys and a remote move between those).
+    in property <int> probe;
+    // The list to scroll by so much, and a count, so that the same again is told too.
+    in property <int> push-list: -1;
+    in property <length> push;
+    in property <int> pushes;
+    out property <color> bg: #0c0a0e;
+    out property <color> menu: #26222a;
+    out property <color> raised: #ffffff1a;
+    out property <color> ink: #f2f0f5;
+    out property <color> muted: #b2acba;
+    out property <color> faint: #827c8c;
+    out property <color> on-ink: #0f0f0f;
+    out property <color> red: #ff3048;
+    out property <string> semi: "Inter SemiBold";
+    out property <string> bold: "Inter ExtraBold";
+
+    // Where the last press was: what opens after it opens there.
+    in-out property <length> press-x;
+    in-out property <length> press-y;
+
+    // layer (-1: the frame of a list), list, value (-1: not a slider), and where it is on the screen
+    callback here(int, int, float, length, length, length, length);
+    // A button was pressed, by a finger, the mouse or the ring's Enter.
+    callback pressed;
+    // From one kind of what a search found back to all of it.
+    callback whole;
+    // list, row, cell
+    callback tap(int, int, int);
+    // Plays what a card stands for.
+    callback play(int, int, int);
+    callback rate(int, int, int, string);
+    callback more(int, int, int, length, length);
+    callback arrow(int, int);
+    callback scrolled(int, length, length);
+    // A song dragged by the mouse: list, row, where the pointer is, and 0 on its way, 1 dropped, 2 given up.
+    callback drag(int, int, length, int, length);
+    callback unqueue(int);
+    in property <bool> dragging;
+    // The list, the song's row, and the one whose place it takes.
+    in property <int> drag-list: -1;
+    in property <int> drag-from;
+    in property <int> drag-to;
+    in property <Cell> drag-cell;
+    // Where it is in its list, in units.
+    in property <float> drag-y;
+    // Shift is held: picks all up to here.
+    in-out property <bool> shift;
+    // What is typed into "Find in this list", and whether it is being typed now.
+    in-out property <string> find;
+    in-out property <bool> finding;
+    callback found;
+    // The list a song is carried in: its top on the screen and its height.
+    callback frame(length, length);
+    callback find-here;
+    // Enter or Escape in it; Ctrl+Shift+F goes to it.
+    callback done;
+    in-out property <int> find-now;
+    out property <string> checks: "M13 4h8v2h-8zm0 7h8v2h-8zm0 7h8v2h-8zM6 9.4 2.300 5.700l1.400-1.400L6 6.600l3.800-3.800 1.400 1.400zm0 12-3.700-3.700 1.400-1.400L6 18.600l3.800-3.800 1.400 1.400z";
+    out property <string> heart: "M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z";
+    out property <string> thumb-down: "M17 14V2M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88z";
+    callback key(string);
+    // A control of Settings, and a slider: where it is, and whether it was let go there (-1: not kept).
+    callback set(int, int, length, length);
+    callback slide(int, int, float, bool);
+}
+
+export component Icon inherits Text {
+    in property <length> size: 22 * G.u;
+    width: root.size; height: root.size;
+    font-family: "lucide"; font-size: root.size;
+    horizontal-alignment: center; vertical-alignment: center;
+    color: G.ink;
+}
+
+// What the icon font only has as an outline.
+export component Solid inherits Path {
+    viewbox-width: 24; viewbox-height: 24;
+    fill: G.ink;
+}
+
+// Marks its parent as something that keys can reach. Layers: 0 the pages, 1 Now playing, 2 a menu or
+// a question, 3 the search's list, 4 the picture's size; 9 the player bar, there with 0 and 1.
+export component Spot inherits Rectangle {
+    in property <int> layer;
+    in property <int> list: -1;
+    in property <float> value: -1;
+    property <int> asked: G.probe;
+    changed asked => { G.here(root.layer, root.list, root.value, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+}
+
+export component Press inherits Rectangle {
+    in property <string> label;
+    in property <color> glow: #ffffff24;
+    in property <color> hover: transparent;
+    in property <int> layer;
+    in property <int> list: -1;
+    // How high the ring of the keys is around it; 0 where the keys pass it by.
+    in property <length> reach: root.height;
+    out property <bool> down <=> touch.pressed;
+    out property <bool> over <=> touch.has-hover;
+    callback clicked(length, length);
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(0px, 0px); }
+    Rectangle {
+        background: touch.pressed ? root.glow : touch.has-hover ? root.hover : transparent; border-radius: root.border-radius;
+        animate background { duration: G.quick; }
+    }
+    touch := TouchArea { clicked => { G.press-x = self.absolute-position.x + self.width; G.press-y = self.absolute-position.y + self.height; G.pressed(); root.clicked(G.press-x, G.press-y); } }
+    Spot { height: root.reach; layer: root.layer; list: root.list; }
+}
+
+export component Round inherits Press {
+    in property <string> icon;
+    in property <length> size: 22 * G.u;
+    in property <color> ink: G.muted;
+    // What it stands for is open or on.
+    in property <bool> dot;
+    // The light behind it: 36 as on the web page, in 44 for a finger.
+    in property <length> light: 36 * G.u;
+    width: 44 * G.u; height: 44 * G.u;
+    glow: transparent;
+    Rectangle {
+        width: root.light; height: self.width; border-radius: self.width / 2;
+        background: root.down ? #ffffff3d : root.over ? G.raised : transparent;
+        animate background { duration: G.quick; }
+    }
+    if root.icon != "": Icon {
+        size: root.size * (G.gpu && root.down ? 0.9 : 1); text: root.icon; color: root.over && root.ink == G.muted ? G.ink : root.ink;
+        animate size, color { duration: G.quick; }
+    }
+    if root.dot: Rectangle { y: root.height / 2 + 18 * G.u; width: 4 * G.u; height: 4 * G.u; border-radius: 2 * G.u; background: G.accent; }
+}
+
+export component Heart inherits Round {
+    in property <bool> on;
+    in property <color> full: G.red;
+    size: 19 * G.u;
+    property <length> grown: G.gpu && root.down ? root.size * 1.25 : root.size;
+    animate grown { duration: G.quick; }
+    icon: root.on ? "" : "\u{e0f2}";
+    if root.on: Solid { width: root.grown; height: root.grown; fill: root.full; commands: G.heart; }
+}
+
+// The thumb for a dislike: filled while it is on.
+export component Thumb-Down inherits Round {
+    in property <bool> on;
+    size: 18 * G.u;
+    ink: root.on ? G.ink : G.muted;
+    icon: root.on ? "" : "\u{e189}";
+    if root.on: Solid { width: root.size; height: root.size; fill: root.ink; commands: G.thumb-down; }
+}
+
+// What the web page draws for "Select": three lines, two of them ticked.
+export component Checks inherits Solid { commands: G.checks; }
+
+// A small square with an E cut out, after an explicit song's title.
+export component Explicit inherits Rectangle {
+    in property <length> size: 11.6 * G.u;
+    in property <color> ink: G.ink;
+    width: root.size; height: root.size; border-radius: root.size * 0.19; background: root.ink;
+    accessible-role: image; accessible-label: "Explicit";
+    Text { text: "E"; font-family: G.bold; font-size: root.size * 0.66; color: #17141b; }
+}
+
+// The web page's own icons, for what the font lacks.
+export component Line-Icon inherits Path {
+    in property <color> ink: G.muted;
+    viewbox-width: 24; viewbox-height: 24;
+    width: 17 * G.u; height: 17 * G.u;
+    stroke: root.ink; stroke-width: 1.4 * G.u; stroke-line-cap: round;
+}
+
+// Drawn 34 or 38 high, pressed 44 high.
+// Under a popup: a TouchArea alone lets the wheel through to the page behind.
+export component Wall inherits TouchArea {
+    scroll-event(e) => { accept }
+}
+
+export component Chip inherits Press {
+    in property <Cell> cell;
+    in property <bool> pill;
+    // An outline to go before the word.
+    in property <string> path;
+    // Only the outline: there is no room.
+    in property <bool> bare;
+    // The one of a question that does it.
+    in property <bool> yes;
+    property <color> ink: root.yes ? G.on-accent : cell.on ? G.on-ink : G.ink;
+    property <string> icon: cell.kind == "play" ? "\u{e13c}" : cell.kind == "shuffle" ? "\u{e15e}" : cell.kind == "radio" ? "\u{e142}" : cell.kind == "download" ? "\u{e0b2}" : cell.kind == "resume" ? "\u{e1f5}" : cell.kind == "new" ? "\u{e13d}" : "";
+    property <bool> drawn: root.icon != "" || cell.kind == "select" || root.path != "";
+    // Three dots, and the country of the charts, which opens a list.
+    property <bool> dots: cell.kind == "options";
+    property <bool> pick: cell.kind == "countries";
+    label: root.pick ? cell.by + ": " + cell.title : cell.title;
+    glow: transparent;
+    out property <length> high: (root.pill ? 38 : root.pick ? 36 : 34) * G.u;
+    reach: (root.pill ? 38 : root.pick ? 36 : 34) * G.u;
+    width: (root.dots || (root.bare && root.path != "")) ? 38 * G.u : root.pick ? 210 * G.u : words.x + words.preferred-width + (root.pill ? 18 : 14) * G.u;
+    height: 44 * G.u;
+    Rectangle {
+        height: root.high;
+        border-radius: root.pill ? self.height / 2 : 9.9 * G.u;
+        background: root.yes ? G.accent.brighter(root.over ? 0.08 : 0) : cell.on ? (root.over ? white : #f0f0f0) : root.down ? #ffffff3d : root.over ? (root.pill ? #ffffff2e : #ffffff26) : root.pill ? G.raised : #ffffff17;
+        animate background { duration: G.quick; }
+    }
+    if root.icon != "": Icon { x: 16 * G.u; size: 16 * G.u; text: root.icon; color: root.ink; }
+    if root.path != "": Solid { x: (root.bare ? 11 : 16) * G.u; width: 16 * G.u; height: 16 * G.u; fill: root.ink; commands: root.path; }
+    if cell.kind == "select": Checks { x: 16 * G.u; width: 16 * G.u; height: 16 * G.u; fill: root.ink; }
+    if root.dots: Icon { size: 18 * G.u; text: "\u{e0b7}"; }
+    if root.pick: Icon { x: parent.width - 25.5 * G.u; size: 15 * G.u; text: "\u{e06d}"; color: root.over ? G.ink : G.muted; }
+    words := Text {
+        x: (root.drawn ? 40 : root.pill ? 18 : 14) * G.u;
+        text: cell.title; font-family: root.pick ? "Inter" : G.semi; font-size: (root.pill || root.pick ? 14 : 13.5) * G.u; color: root.ink; visible: !root.dots && !(root.bare && root.path != "");
+        // Only the country's name can be too long.
+        width: root.pick ? 166 * G.u : self.preferred-width; overflow: elide;
+    }
+}
+
+// The round button on a cover, there while the mouse is on it.
+export component Disc inherits Rectangle {
+    in property <string> label;
+    in property <length> size: 44 * G.u;
+    in property <color> ink: white;
+    callback clicked;
+    out property <bool> over <=> touch.has-hover;
+    width: root.size; height: root.size; border-radius: self.width / 2;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Solid { width: root.size / 2; height: self.width; fill: root.ink; commands: "M8 5v14l11-7z"; }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+// A cover, already cut to its size and rounded: it is only copied to the screen.
+export component Art inherits Rectangle {
+    in property <Cell> cell;
+    in property <length> size;
+    in property <length> radius: 5 * G.u;
+    in property <bool> current;
+    // A triangle under the mouse.
+    in property <bool> over;
+    // Only the bars, in the place of an album song's number.
+    in property <bool> bare;
+    width: root.size; height: root.size;
+    if cell.cover.width == 0 && !root.bare: Rectangle { background: G.raised; border-radius: cell.round ? self.width / 2 : root.radius; }
+    if cell.cover.width > 0: Image { x: 0; y: 0; source: cell.cover; }
+    if root.over && !root.current: Rectangle {
+        background: #00000080; border-radius: cell.round ? self.width / 2 : root.radius;
+        Solid { width: 20 * G.u; height: 20 * G.u; fill: white; commands: "M8 5v14l11-7z"; }
+    }
+    if root.current: Rectangle {
+        background: root.bare ? transparent : #00000073; border-radius: cell.round ? self.width / 2 : root.radius;
+        // As the web page's, a step at a time: from .3 to the whole height and back.
+        function high(speed: float, first: float) -> length { return (0.3 + 0.7 * abs(sin((G.beat * speed + first) * 1rad))) * 14 * G.u; }
+        for bar in [{ x: -6.5, speed: 0.82, first: 0.5 }, { x: -1.5, speed: 0.66, first: 2.1 }, { x: 3.5, speed: 0.94, first: 1.1 }]: Rectangle {
+            property <length> tall: parent.high(bar.speed, bar.first);
+            x: parent.width / 2 + bar.x * G.u; y: parent.height / 2 + 7 * G.u - self.tall; width: 3 * G.u; height: self.tall; border-radius: 1.5 * G.u; background: root.bare ? G.lit : white;
+        }
+    }
+}
+
+// A line to press or drag along.
+export component Bar inherits Rectangle {
+    in property <float> value;
+    in property <color> ink: G.muted;
+    in property <string> label;
+    // Told while dragging too, or only where it was let go.
+    in property <bool> live;
+    in property <bool> knob;
+    // Where the filled part starts: a slider that goes both ways fills from its middle.
+    in property <float> from;
+    in property <int> layer;
+    in property <int> list: -1;
+    callback moved(float);
+    callback let-go(float);
+    property <float> held: clamp(touch.mouse-x / self.width, 0, 1);
+    property <float> shown: touch.pressed ? root.held : root.value;
+    out property <bool> down <=> touch.pressed;
+    out property <float> at <=> root.shown;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: round(root.shown * 100);
+    Rectangle {
+        height: 4 * G.u; border-radius: self.height / 2; background: #ffffff26;
+        Rectangle { x: parent.width * min(root.from, root.shown); width: parent.width * abs(root.shown - root.from); border-radius: parent.border-radius; background: touch.has-hover && root.ink == G.muted ? G.ink : root.ink; }
+    }
+    if touch.pressed || touch.has-hover || root.knob: Rectangle { x: parent.width * root.shown - self.width / 2; width: (root.knob ? (touch.pressed || touch.has-hover ? 16 : 14) : 13) * G.u; height: self.width; border-radius: self.width / 2; background: G.ink; }
+    touch := TouchArea {
+        moved => { if root.live { root.moved(root.held); } }
+        clicked => { root.moved(root.held); }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.left { root.let-go(root.held); }
+            if e.kind == PointerEventKind.cancel { root.let-go(-1); }
+        }
+    }
+    Spot { layer: root.layer; list: root.list; value: root.value; }
+}

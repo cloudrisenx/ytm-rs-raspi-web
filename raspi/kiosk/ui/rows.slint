@@ -1,0 +1,617 @@
+import { Kind, Cell, Row, G, Icon, Solid, Press, Round, Heart, Thumb-Down, Chip, Art, Bar, Spot, Explicit, Disc } from "theme.slint";
+
+component Card inherits Rectangle {
+    in property <Cell> cell;
+    in property <int> on-row;
+    in property <int> n;
+    property <bool> current: cell.kind == "song" && cell.id == G.current;
+    property <bool> over: touch.has-hover || disc.over || touch.pressed;
+    property <float> risen: root.over ? 1 : 0;
+    animate risen { duration: G.gpu ? 143ms : 0ms; easing: ease-out; }
+    width: 180 * G.u; height: 246 * G.u;
+    accessible-role: button;
+    accessible-label: cell.title;
+    accessible-action-default => { G.tap(0, root.on-row, root.n); }
+    Art { x: 0; y: 0; size: 180 * G.u; radius: 8 * G.u; cell: root.cell; current: root.current; }
+    Rectangle {
+        x: 0; y: 0; height: 180 * G.u; border-radius: cell.round ? self.height / 2 : 8 * G.u; background: root.over ? #00000047 : transparent;
+        animate background { duration: G.quick; }
+    }
+    touch := TouchArea {
+        clicked => { G.tap(0, root.on-row, root.n); }
+        // The right button opens a song's own menu, where the pointer is.
+        pointer-event(e) => { if e.kind == PointerEventKind.up && e.button == PointerEventButton.right && cell.kind == "song" { G.more(0, root.on-row, root.n, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+    }
+    Spot { list: 0; }
+    name := Text {
+        x: 0; y: 191 * G.u; width: parent.width; height: min(self.preferred-height, 38 * G.u);
+        text: cell.title; font-family: G.semi; font-size: 14.5 * G.u; wrap: word-wrap; overflow: elide; color: root.current ? G.lit : G.ink;
+    }
+    Text { x: 0; y: name.y + name.height + 4 * G.u; width: parent.width - (cell.kind == "song" ? 34 * G.u : 0px); text: cell.by; font-size: 13 * G.u; color: G.muted; overflow: elide; }
+    disc := Disc {
+        x: 128 * G.u; y: 128 * G.u + 8 * G.u * (1 - root.risen); background: #0000008c; label: "Play " + cell.title;
+        visible: root.over; clicked => { G.play(0, root.on-row, root.n); }
+    }
+    if cell.kind == "song": Round {
+        list: 0; light: 30 * G.u; 
+        x: parent.width - 36 * G.u; y: name.y + name.height - 12 * G.u; icon: "\u{e0b7}"; size: 18 * G.u; label: "More for " + cell.title; clicked(x, y) => { G.more(0, root.on-row, root.n, x, y); }
+    }
+}
+
+export component Song inherits Rectangle {
+    in property <Cell> cell;
+    in property <int> layer;
+    in property <int> list;
+    in property <int> on-row;
+    in property <int> n;
+    // The queue marks its own place: a song can be in it twice.
+    in property <bool> current: cell.id == G.current;
+    // Four to a column: as narrow as the queue beside the page.
+    in property <bool> grid;
+    property <bool> song: cell.kind == "song" || cell.kind == "track" || cell.kind == "queue";
+    property <bool> picking: cell.pick != 0;
+    property <bool> votes: root.song && root.list < 2 && !root.picking;
+    // A narrow list has room for one: the thumb is in the song's menu.
+    property <bool> thumb: root.votes && !root.grid && root.width > 400 * G.u && !G.no-dislike;
+    // An unrated song's thumb and heart wait for the mouse.
+    property <bool> over: touch.has-hover || heart.over || down.over || G.keyed;
+    property <bool> small: root.list == 2;
+    property <length> art: (root.small || cell.number != "" ? 36 : 40) * G.u;
+    property <length> left: (root.small ? 6 : cell.number != "" ? 0 : root.picking ? 44 : 10) * G.u;
+    property <length> more: root.song && root.list != 3 && !root.picking ? 40 * G.u : 0px;
+    property <length> time: cell.time != "" ? max(61 * G.u, long.preferred-width + 13 * G.u) : root.votes ? 10 * G.u : 0px;
+    property <length> right: root.more + root.time + (root.votes && (root.list != 1 || root.width > 400 * G.u || root.over || cell.liked) ? 32 * G.u : 0px) + (root.thumb ? 32 * G.u : 0px);
+    property <length> inner: root.width - root.right - 20 * G.u;
+    property <length> at: root.left + root.art + (root.small ? 10 : 14) * G.u;
+    // The columns of row_columns in src/ui/widgets.rs: parts of what is between the cover and the length.
+    property <length> room: root.width - root.at - root.more - root.time - 2 * G.u;
+    property <bool> wide: root.room > 520 * G.u && !root.grid && root.list == 0;
+    property <bool> album: root.wide && cell.album != "";
+    property <bool> plays: root.wide && cell.plays != "";
+    property <length> words: root.small ? root.width - root.at - 6 * G.u : root.album ? root.room * (root.plays ? 0.45 : 0.55) : root.plays ? root.room * 0.78 : 10 * G.u + root.inner - root.at;
+    border-radius: 8 * G.u;
+    background: cell.pick == 2 ? #ffffff1f : root.current ? (touch.has-hover ? #ffffff1f : #ffffff12) : transparent;
+    accessible-role: button;
+    accessible-label: cell.title;
+    accessible-action-default => { G.tap(root.list, root.on-row, root.n); }
+    Rectangle {
+        background: touch.pressed ? #ffffff24 : touch.has-hover && !root.current ? #ffffff12 : transparent; border-radius: root.border-radius;
+        animate background { duration: G.quick; }
+    }
+    touch := TouchArea {
+        // The mouse carries a song to another place. A finger scrolls.
+        property <bool> carried;
+        property <bool> finger;
+        clicked => { if !self.carried { G.tap(root.list, root.on-row, root.n); } }
+        moved => {
+            if self.pressed && !self.finger && root.votes && !root.grid && abs(self.mouse-y - self.pressed-y) >= 6 * G.u { self.carried = true; }
+            if self.pressed && self.carried { G.drag(root.list, root.on-row, self.absolute-position.y + self.mouse-y, 0, self.absolute-position.x + self.mouse-x); }
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { self.carried = false; self.finger = e.touch-finger-id != 0; G.shift = e.modifiers.shift; }
+            if self.carried && (e.kind == PointerEventKind.cancel || (e.kind == PointerEventKind.up && e.button == PointerEventButton.left)) { G.drag(root.list, root.on-row, self.absolute-position.y + self.mouse-y, e.kind == PointerEventKind.up ? 1 : 2, self.absolute-position.x + self.mouse-x); }
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.right && root.more > 0 { G.more(root.list, root.on-row, root.n, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+        }
+    }
+    Spot { layer: root.layer; list: root.list; }
+    // Being picked: an empty ring, or a tick on the accent.
+    if root.picking: Rectangle {
+        x: (cell.number != "" ? 8 : 10) * G.u; width: 20 * G.u; height: self.width; border-radius: self.width / 2; border-width: cell.pick == 2 ? 0px : 1.5 * G.u; border-color: G.muted; background: cell.pick == 2 ? G.accent : transparent;
+        if cell.pick == 2: Icon { size: 14 * G.u; text: "\u{e06c}"; color: G.on-accent; }
+    }
+    // An album's songs all have its cover: their number instead.
+    if cell.number != "" && !root.current && !root.picking: Text { x: 0; width: 36 * G.u; horizontal-alignment: center; text: cell.number; font-size: 13.5 * G.u; color: G.muted; }
+    if cell.number == "" || (root.current && !root.picking): Art { x: root.left; size: root.art; cell: root.cell; current: root.current; over: touch.has-hover && root.list < 2 && !root.picking; bare: cell.number != ""; opacity: cell.skipped ? 0.45 : 1; }
+    title := Text {
+        x: root.at; y: root.height / 2 - (under.text == "" ? 9 : root.small ? 18 : 17) * G.u; width: min(self.preferred-width, root.words - (cell.explicit ? 17 * G.u : 0px));
+        text: cell.title; font-family: G.semi; font-size: (root.small ? 13.5 : 14.5) * G.u; color: root.current ? G.lit : G.ink; overflow: elide; opacity: cell.skipped ? 0.45 : 1;
+    }
+    if cell.explicit: Explicit { x: title.x + title.width + 4.6 * G.u; y: title.y + (title.height - self.height) / 2; ink: title.color; }
+    under := Text {
+        x: root.at; y: root.height / 2 + (root.small ? 1 : 2) * G.u; width: root.words;
+        text: cell.by + (!root.wide && !root.grid && root.list == 0 && cell.plays != "" && cell.plays != " " ? " • " + cell.plays : ""); font-size: (root.small ? 12 : 13) * G.u; color: G.muted; overflow: elide; opacity: cell.skipped ? 0.45 : 1;
+    }
+    if root.album: Text { x: root.at + root.room * (root.plays ? 0.5 : 0.6); width: root.plays ? root.room * 0.32 - 10 * G.u : root.room * 0.4 - 74 * G.u; text: cell.album; font-size: 13.5 * G.u; color: G.muted; overflow: elide; }
+    if root.plays: Text { x: root.at + root.room * 0.82; width: root.room * 0.18 - 64 * G.u; text: cell.plays; font-size: 13.5 * G.u; color: G.muted; overflow: elide; }
+    down := Thumb-Down {
+        visible: root.thumb && (root.over || cell.disliked); reach: root.thumb ? self.height : 0px;
+        x: root.width - root.more - root.time - 64 * G.u; width: 32 * G.u; light: 32 * G.u; layer: root.layer; list: root.list; on: cell.disliked;
+        label: (cell.disliked ? "Remove dislike from " : "Dislike ") + cell.title; clicked => { G.rate(root.list, root.on-row, root.n, "dislike"); }
+    }
+    heart := Heart {
+        visible: root.votes && (root.over || cell.liked); reach: root.votes ? self.height : 0px;
+        x: root.width - root.more - root.time - 32 * G.u; width: 32 * G.u; light: 32 * G.u; layer: root.layer; list: root.list; size: 18 * G.u; on: cell.liked; full: G.muted;
+        label: (cell.liked ? "Remove like from " : "Like ") + cell.title; clicked => { G.rate(root.list, root.on-row, root.n, "like"); }
+    }
+    // Under the mouse a queued song's length gives way to a cross.
+    property <bool> drops: root.list == 1 && !root.current && !root.picking && (touch.has-hover || drop.over);
+    long := Text { x: parent.width - self.width - root.more - 11 * G.u; text: cell.time; font-size: 13 * G.u; color: G.muted; visible: !root.drops; }
+    drop := Round {
+        x: parent.width - root.more - 44 * G.u; width: 40 * G.u; visible: root.drops; reach: 0px;
+        icon: "\u{e1b2}"; size: 16 * G.u; label: "Remove " + cell.title + " from the queue"; clicked => { G.unqueue(root.on-row); }
+    }
+    if root.more > 0: Round { x: parent.width - self.width; width: 40 * G.u; layer: root.layer; list: root.list; icon: "\u{e0b7}"; size: 18 * G.u; label: "More for " + cell.title; clicked(x, y) => { G.more(root.list, root.on-row, root.n, x, y); } }
+}
+
+component File inherits Press {
+    in property <Cell> cell;
+    in property <int> on-row;
+    in property <int> n;
+    property <bool> current: cell.id == G.current;
+    height: 44 * G.u;
+    border-radius: 8 * G.u;
+    background: root.current ? #ffffff12 : transparent;
+    hover: #ffffff12;
+    label: cell.title;
+    list: 0;
+    clicked => { G.tap(0, root.on-row, root.n); }
+    Text { x: 10 * G.u; width: 32 * G.u; horizontal-alignment: center; text: cell.number; font-size: 14 * G.u; color: G.muted; }
+    Text { x: 54 * G.u; width: parent.width - 268 * G.u; text: cell.title; font-family: G.semi; font-size: 14 * G.u; color: root.current ? G.lit : G.ink; overflow: elide; }
+    Rectangle {
+        x: parent.width - 118 * G.u - self.width; width: words.preferred-width + 16 * G.u; height: 19 * G.u; border-radius: 4 * G.u; border-width: 1px; border-color: #ffffff33;
+        words := Text { text: cell.plays; font-size: 11 * G.u; color: G.muted; }
+    }
+    Text { x: parent.width - self.width - 50 * G.u; text: cell.time; font-size: 14 * G.u; color: G.muted; }
+    Round { x: parent.width - self.width; width: 40 * G.u; list: 0; icon: "\u{e0b7}"; size: 18 * G.u; label: "More for " + cell.title; clicked(x, y) => { G.more(0, root.on-row, root.n, x, y); } }
+}
+
+// Play, Shuffle and Radio: all but the first cell, which is the page itself.
+component Buttons inherits HorizontalLayout {
+    in property <[Cell]> cells;
+    in property <int> list;
+    in property <int> on-row;
+    // Those in this line.
+    in property <int> from: 1;
+    in property <int> to;
+    height: 44 * G.u; alignment: start;
+    for cell[i] in root.cells: Rectangle {
+        property <bool> here: i >= root.from && i < root.to;
+        width: self.here ? button.width + 10 * G.u : 0px;
+        button := Chip { x: 0; visible: parent.here; reach: parent.here ? 38 * G.u : 0px; pill: true; cell: cell; list: root.list; clicked => { G.tap(root.list, root.on-row, i); } }
+    }
+}
+
+// What a row of Settings has at its right.
+component Control inherits Rectangle {
+    in property <Cell> cell;
+    in property <bool> off;
+    in property <string> of;
+    in property <int> layer: 5;
+    in property <int> list: 4;
+    callback clicked(length, length);
+    property <string> kind: cell.kind;
+    width: root.kind == "switch" ? 52 * G.u : root.kind == "button" ? words.preferred-width + (cell.by != "" ? 60 : cell.id == "chip" ? 28 : 36) * G.u : max(119 * G.u, words.preferred-width + 50 * G.u);
+    height: 44 * G.u;
+    opacity: root.off ? 0.4 : 1;
+    press := Press {
+        glow: transparent;
+        layer: root.layer; list: root.list;
+        reach: root.off ? 0px : (root.kind == "switch" ? 26 : cell.id == "chip" ? 34 : root.kind == "button" ? 38 : 36) * G.u;
+        label: root.kind == "switch" || cell.title == "" ? root.of : root.of + ": " + cell.title;
+        accessible-checkable: root.kind == "switch"; accessible-checked: cell.on;
+        clicked(x, y) => { if !root.off { root.clicked(x, y); } }
+        if root.kind == "switch": Rectangle {
+            x: parent.width - self.width; width: 44 * G.u; height: 26 * G.u; border-radius: 13 * G.u; background: cell.on ? G.accent : press.down || press.over ? #ffffff38 : #ffffff29;
+            animate background { duration: G.quick; }
+            Rectangle { x: (cell.on ? 21 : 3) * G.u; width: 20 * G.u; height: self.width; border-radius: self.width / 2; background: cell.on ? G.knob : white; animate x { duration: G.quick; } }
+        }
+        if root.kind != "switch": Rectangle { height: (cell.id == "chip" ? 34 : root.kind == "button" ? 38 : 36) * G.u; border-radius: root.kind == "button" && cell.id != "chip" ? self.height / 2 : 10 * G.u; background: root.kind == "button" && cell.on ? (press.over ? white : #ffffffeb) : press.down ? #ffffff3d : press.over ? (root.kind == "button" ? #ffffff2e : #ffffff21) : root.kind == "button" && cell.id != "chip" ? G.raised : #ffffff17; animate background { duration: G.quick; } }
+        if root.kind == "button" && cell.by != "": Icon { x: 18 * G.u; size: 16 * G.u; text: cell.by; color: cell.on ? #0f0f0f : G.ink; }
+        words := Text { visible: root.kind != "switch"; x: (root.kind != "button" || cell.id == "chip" ? 14 : cell.by != "" ? 42 : 18) * G.u; text: cell.title; font-family: root.kind == "button" ? G.semi : "Inter"; font-size: 14 * G.u; color: root.kind == "button" && cell.on ? #0f0f0f : G.ink; }
+        if root.kind == "pick": Icon { x: parent.width - 28 * G.u; size: 16 * G.u; text: "\u{e06d}"; color: G.muted; }
+    }
+}
+
+component Setting inherits Rectangle {
+    in property <Row> line;
+    in property <int> layer;
+    in property <int> list;
+    Rectangle {
+        y: 0; height: parent.height - (line.last ? 12 * G.u : 0px); background: #ffffff0f;
+        border-top-left-radius: line.first ? 14 * G.u : 0px; border-top-right-radius: self.border-top-left-radius;
+        border-bottom-left-radius: line.last ? 14 * G.u : 0px; border-bottom-right-radius: self.border-bottom-left-radius;
+        if !line.first && line.kind != Kind.person: Rectangle { x: 20 * G.u; y: 0; width: parent.width - 40 * G.u; height: 1px; background: #ffffff12; }
+        // The card's edge, of which each row draws its own part.
+        Rectangle {
+            clip: true;
+            Rectangle { y: line.first ? 0px : -20 * G.u; height: parent.height - self.y + (line.last ? 0px : 20 * G.u); border-width: 1px; border-color: #ffffff0d; border-radius: 14 * G.u; }
+        }
+    }
+    // The app gives a row's words the room its widest controls leave (setting_row in src/ui/pages.rs).
+    Rectangle {
+        y: (line.first ? 6 : line.kind == Kind.person ? 0 : 6.5) * G.u; height: parent.height - self.y - (line.last ? 18 : line.kind == Kind.person ? 0 : 6.5) * G.u;
+        if line.kind == Kind.who: Art { x: 20 * G.u; size: 44 * G.u; cell: line.cells[0]; }
+        if line.kind == Kind.set || line.kind == Kind.who: VerticalLayout {
+            x: (line.kind == Kind.who ? 80 : 20) * G.u; width: (line.kind == Kind.who ? parent.width : line.cells.length == 0 ? parent.width - 4 * G.u : min(controls.x, parent.width - 234 * G.u)) - self.x - 16 * G.u; height: parent.height; alignment: center; spacing: 3 * G.u;
+            if line.title != "": Text { text: line.title; font-family: G.semi; font-size: 14.5 * G.u; color: G.ink; overflow: elide; opacity: line.off ? 0.45 : 1; }
+            if line.text != "": Text { text: line.text; font-size: 12.5 * G.u; color: G.muted; wrap: word-wrap; opacity: line.off ? 0.45 : 1; }
+        }
+        if line.kind == Kind.code: VerticalLayout {
+            x: 20 * G.u; width: parent.width - 40 * G.u; height: parent.height; alignment: center;
+            Text { text: line.cells[0].title; font-size: 13.5 * G.u; color: G.muted; }
+            Text { text: line.title; font-family: G.bold; font-size: 40 * G.u; color: G.ink; }
+            Text { text: line.text; font-size: 13.5 * G.u; color: G.muted; wrap: word-wrap; }
+        }
+        if line.kind == Kind.person: Rectangle {
+            Icon { x: 23 * G.u; size: 17 * G.u; text: line.text != "" ? "\u{e1d6}" : "\u{e0f1}"; color: line.text != "" ? G.accent : G.muted; }
+            Text { x: 54 * G.u; width: parent.width - 120 * G.u; text: line.title; font-family: G.semi; font-size: 14.5 * G.u; color: G.ink; overflow: elide; }
+            Text { x: parent.width - self.width - 24 * G.u; text: line.text; font-size: 12.5 * G.u; color: G.muted; }
+        }
+        controls := HorizontalLayout {
+            x: parent.width - self.width - 20 * G.u; width: self.preferred-width; height: 44 * G.u; spacing: 10 * G.u;
+            for cell[i] in line.kind == Kind.set ? line.cells : []: Control { layer: root.layer; list: root.list; cell: cell; off: line.off; of: line.title; clicked(x, y) => { G.set(line.n, i, x, y); } }
+        }
+
+        // A slider at the end of its row: its ends beside it, then its value.
+        if line.kind == Kind.range: Rectangle {
+            value := Text { x: parent.width - self.width - 20 * G.u; width: 48 * G.u; horizontal-alignment: TextHorizontalAlignment.right; text: line.cells[0].time; font-family: G.semi; font-size: 13 * G.u; color: G.ink; }
+            most := Text { x: value.x - self.width - 6 * G.u; text: line.cells[0].plays; font-size: 12 * G.u; color: G.muted; }
+            slide := Bar {
+                x: most.x - self.width - 16 * G.u; width: 134 * G.u; height: 44 * G.u; live: true; knob: true; layer: 5; list: 4; ink: G.accent; from: line.cells[0].from; label: line.title; value: line.cells[0].value;
+                moved(to) => { G.slide(line.n, 0, to, false); }
+                let-go(to) => { G.slide(line.n, 0, to, true); }
+            }
+            least := Text { x: slide.x - self.width - 16 * G.u; text: line.cells[0].by; font-size: 12 * G.u; color: G.muted; }
+            VerticalLayout {
+                x: 20 * G.u; width: min(least.x - 16 * G.u, parent.width - 350 * G.u) - self.x; height: parent.height; alignment: center; spacing: 3 * G.u;
+                Text { text: line.title; font-family: G.semi; font-size: 14.5 * G.u; color: G.ink; overflow: elide; }
+                if line.text != "": Text { text: line.text; font-size: 12.5 * G.u; color: G.muted; wrap: word-wrap; }
+            }
+        }
+
+        // As eq_bands in src/ui/pages.rs.
+        if line.kind == Kind.bands: Rectangle {
+            property <length> w: (self.width - 74 * G.u) / 10;
+            property <length> middle: 13 * G.u + 103 * G.u;
+            opacity: line.off ? 0.45 : 1;
+            for mark[i] in ["+12", "0", "\u{2212}12"]: Text { x: 20 * G.u; y: parent.middle + (i - 1) * 77 * G.u - self.height / 2; text: mark; font-size: 11.5 * G.u; color: G.muted; }
+            Rectangle { x: 54 * G.u; y: parent.middle; width: parent.w * 10; height: 1px; background: #ffffff1a; }
+            // What the ten do together (drawCurve on the web page).
+            Path { x: 54 * G.u; y: 39 * G.u; width: parent.w * 10; height: 154 * G.u; viewbox-width: 106.9; viewbox-height: 24; commands: line.text; stroke: G.accent.with-alpha(0.55); stroke-width: 2 * G.u; fill: transparent; }
+            for cell[i] in line.cells: Rectangle {
+                x: 54 * G.u + i * parent.w; width: parent.w; height: parent.height;
+                Text { y: 13 * G.u; text: cell.time + " dB"; font-family: G.semi; font-size: 12 * G.u; color: G.ink; visible: band.pressed || band.has-hover; }
+                Text { y: 13 * G.u + 190 * G.u; text: cell.title; font-size: 12 * G.u; color: G.muted; }
+                band := TouchArea {
+                    enabled: !line.off;
+                    property <float> held: 1 - clamp((self.mouse-y - 10 * G.u) / (self.height - 20 * G.u), 0, 1);
+                    property <float> shown: self.pressed ? self.held : cell.value;
+                    y: 13 * G.u + 16 * G.u; height: 174 * G.u;
+                    if !line.off: Spot { layer: 5; list: 4; value: cell.value; }
+                    accessible-role: slider; accessible-label: cell.id; accessible-value: cell.time;
+                    moved => { G.slide(line.n, i, self.held, false); }
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.up && e.button == PointerEventButton.left { G.slide(line.n, i, self.held, true); }
+                        if e.kind == PointerEventKind.cancel { G.slide(line.n, i, -1, true); }
+                    }
+                    Rectangle { width: 4 * G.u; y: 10 * G.u; height: parent.height - 20 * G.u; border-radius: 2 * G.u; background: #ffffff26; }
+                    // From 0 dB, in the middle.
+                    Rectangle { width: 4 * G.u; y: 10 * G.u + (1 - max(0.5, parent.shown)) * (parent.height - 20 * G.u); height: abs(parent.shown - 0.5) * (parent.height - 20 * G.u); border-radius: 2 * G.u; background: G.accent; }
+                    Rectangle { width: (parent.pressed || parent.has-hover ? 16 : 14) * G.u; height: self.width; border-radius: self.width / 2; y: 10 * G.u - self.height / 2 + (1 - parent.shown) * (parent.height - 20 * G.u); background: white; }
+                }
+            }
+        }
+    }
+}
+
+component Bone inherits Rectangle { background: #ffffff0f; border-radius: 5 * G.u; }
+
+component BoneSong inherits Rectangle {
+    Bone { x: 10 * G.u; y: 8 * G.u; width: 40 * G.u; height: 40 * G.u; }
+    Bone { x: 64 * G.u; y: 13 * G.u; width: min(180 * G.u, parent.width - 74 * G.u); height: 11 * G.u; }
+    Bone { x: 64 * G.u; y: 33 * G.u; width: min(110 * G.u, parent.width - 74 * G.u); height: 9 * G.u; }
+}
+
+// A row still loading, in the places of what comes: the page doesn't jump when it is here.
+component Bones inherits Rectangle {
+    in property <string> shape;
+    accessible-role: groupbox;
+    accessible-label: "Loading";
+    clip: true;
+    if root.shape == "title": Bone { x: 0; y: 18 * G.u; width: 240 * G.u; height: 30 * G.u; }
+    if root.shape == "line": Bone { x: 0; y: 16 * G.u; width: 260 * G.u; height: 11 * G.u; }
+    if root.shape == "heading": Bone { x: 0; y: 36 * G.u; width: 210 * G.u; height: 22 * G.u; }
+    if root.shape == "chips": HorizontalLayout { x: 0; y: 5 * G.u + (root.height < 58 * G.u ? 0px : 1 * G.u); height: 34 * G.u; spacing: 10 * G.u; alignment: start; for w in [84, 72, 96, 68, 90]: Bone { width: w * G.u; border-radius: 9.9 * G.u; } }
+    if root.shape == "pair": HorizontalLayout { x: 0; y: 4 * G.u; height: 38 * G.u; spacing: 10 * G.u; alignment: start; for w in [88, 108]: Bone { width: w * G.u; border-radius: 19 * G.u; } }
+    if root.shape == "top": Rectangle {
+        Bone { x: 0; y: 12 * G.u; width: 130 * G.u; height: 22 * G.u; }
+        Bone { x: 0; y: 50 * G.u; width: min(420 * G.u, parent.width); height: 236 * G.u; border-radius: 14 * G.u; }
+        if parent.width >= 760 * G.u: Bone { x: 451 * G.u; y: 17 * G.u; width: 90 * G.u; height: 22 * G.u; }
+        for i in parent.width >= 760 * G.u ? 4 : 0: BoneSong { x: 451 * G.u; y: (60 + i * 62) * G.u; width: parent.width - self.x; height: 56 * G.u; }
+    }
+    if root.shape == "cards" || root.shape == "dial" || root.shape == "wrap": Rectangle {
+        property <int> gap: root.shape == "wrap" ? 20 : 18;
+        property <int> columns: max(1, floor((root.width / G.u + self.gap) / (180 + self.gap)));
+        for i in self.columns * (root.shape == "dial" ? 2 : 1): Rectangle {
+            x: mod(i, parent.columns) * (180 + parent.gap) * G.u; y: floor(i / parent.columns) * 256 * G.u; width: 180 * G.u; height: 246 * G.u;
+            Bone { x: 0; y: 0; height: 180 * G.u; border-radius: 8 * G.u; }
+            Bone { x: 0; y: 194 * G.u; width: 144 * G.u; height: 11 * G.u; }
+            Bone { x: 0; y: 214 * G.u; width: 90 * G.u; height: 9 * G.u; }
+        }
+    }
+    if root.shape == "set": Rectangle {
+        height: root.height - 12 * G.u; border-radius: 14 * G.u; background: #ffffff0f;
+        for i in floor(self.height / (58 * G.u)): Rectangle {
+            y: i * 58 * G.u; height: 58 * G.u;
+            Bone { x: 20 * G.u; y: 15 * G.u; width: 170 * G.u; height: 11 * G.u; }
+            Bone { x: 20 * G.u; y: 35 * G.u; width: 260 * G.u; height: 9 * G.u; }
+            Bone { x: parent.width - 64 * G.u; width: 44 * G.u; height: 26 * G.u; border-radius: 13 * G.u; }
+        }
+    }
+    if root.shape == "grid": Rectangle {
+        property <int> columns: max(1, round((root.width / G.u + 16) / 376));
+        property <length> w: (root.width + 16 * G.u) / self.columns;
+        for i in self.columns * 4: BoneSong { x: floor(i / 4) * parent.w; y: mod(i, 4) * 62 * G.u; width: parent.w - 16 * G.u; height: 56 * G.u; }
+    }
+    if root.shape == "song": BoneSong { x: 0; y: 0; height: 56 * G.u; }
+    if root.shape == "album": Rectangle {
+        Bone { x: 0; y: 18 * G.u; width: 232 * G.u; height: 232 * G.u; border-radius: 10 * G.u; }
+        Bone { x: 266 * G.u; y: 68 * G.u; width: min(340 * G.u, parent.width - 266 * G.u); height: 36 * G.u; }
+        Bone { x: 266 * G.u; y: 126 * G.u; width: 170 * G.u; height: 11 * G.u; }
+        for i in 3: Bone { x: (266 + i * 112) * G.u; y: 181 * G.u; width: 100 * G.u; height: 38 * G.u; border-radius: 19 * G.u; }
+    }
+    if root.shape == "artist": Rectangle {
+        Bone { x: 0; y: 0; height: root.height - 62 * G.u; border-radius: 14 * G.u; }
+        for i in 3: Bone { x: i * 112 * G.u; y: root.height - 38 * G.u; width: 100 * G.u; height: 38 * G.u; border-radius: 19 * G.u; }
+    }
+    if root.shape == "local": Rectangle {
+        Bone { x: 0; y: 22 * G.u; width: 148 * G.u; height: 148 * G.u; border-radius: 10 * G.u; }
+        Bone { x: 168 * G.u; y: 28 * G.u; width: 220 * G.u; height: 16 * G.u; }
+        Bone { x: 168 * G.u; y: 54 * G.u; width: 130 * G.u; height: 10 * G.u; }
+        for i in 2: Bone { x: 178 * G.u; y: (97 + i * 44) * G.u; width: min(320 * G.u, parent.width - 188 * G.u); height: 11 * G.u; }
+    }
+    Rectangle { x: (G.sweep * 1.5 - 0.4) * root.width; width: root.width * 0.35; background: @linear-gradient(90deg, #ffffff00, #ffffff0d, #ffffff00); }
+}
+
+// One line of a page. Its height is worked out beforehand, so that only those near the screen exist.
+export component Line inherits Rectangle {
+    in property <Row> line;
+    in property <int> list;
+    in property <int> layer;
+    property <length> gap: 10 * G.u;
+    // The rows between a carried song and where it would land make room.
+    property <length> room: G.drag-list != root.list || line.kind != Kind.song ? 0px : line.n > G.drag-from && line.n <= G.drag-to ? -root.height : line.n < G.drag-from && line.n >= G.drag-to ? root.height : 0px;
+    animate room { duration: G.gpu && G.dragging ? 163ms : 0ms; easing: cubic-bezier(0.215, 0.61, 0.355, 1); }
+
+    if line.kind == Kind.title: tools := HorizontalLayout {
+        x: parent.width - self.width; y: 12 * G.u; width: self.preferred-width; height: 44 * G.u; spacing: 8 * G.u;
+        for cell[i] in line.cells: Chip { cell: cell; list: root.list; clicked => { G.tap(root.list, line.n, i); } }
+    }
+    if line.kind == Kind.title: Text { x: 0; y: 34 * G.u - self.height / 2; width: parent.width - (line.cells.length > 0 ? 260 * G.u : 0px); text: line.title; font-family: G.bold; font-size: 34 * G.u; color: G.ink; overflow: elide; }
+
+    if line.kind == Kind.wait: Bones { shape: line.title; }
+
+    if line.kind == Kind.note: Text { x: 0; width: parent.width; text: line.title; font-size: 13.5 * G.u; color: G.muted; wrap: word-wrap; }
+
+    if line.kind == Kind.chips: Flickable {
+        y: line.at * G.u; height: 44 * G.u;
+        content-width: chips.preferred-width;
+        chips := HorizontalLayout {
+            x: 0; y: 0; height: 44 * G.u; spacing: root.gap; alignment: start;
+            for cell[i] in line.cells: Chip { cell: cell; pill: cell.kind == "play" || cell.kind == "shuffle"; list: root.list; clicked => { G.tap(root.list, line.n, i); } }
+        }
+    }
+
+    if line.kind == Kind.heading: head := Rectangle {
+        // Search's songs beside its best answer, and a page of one kind (1: with the way back to all).
+        property <bool> beside: line.about != "";
+        property <bool> led: self.beside || line.deep > 0;
+        if line.text != "": Text { x: 0; y: (line.at - 21) * G.u; text: line.text; font-family: G.semi; font-size: 12 * G.u; color: G.muted; }
+        if line.deep == 1: Round { x: -12 * G.u; y: line.at * G.u + name.height / 2 - self.height / 2; list: 0; light: 34 * G.u; icon: "\u{e06e}"; size: 18 * G.u; label: "Back to all results"; clicked => { G.whole(); } }
+        name := Text { x: line.deep == 1 ? 32 * G.u : 0px; y: line.at * G.u; width: min(self.preferred-width, parent.width - self.x - pills.preferred-width - 20 * G.u); text: line.title; font-family: G.bold; font-size: 24 * G.u; color: G.ink; overflow: elide; }
+        songs := Text { visible: parent.beside; x: 451 * G.u; y: (line.at + 5) * G.u; text: line.about; font-family: G.bold; font-size: 24 * G.u; color: G.ink; }
+        if self.led && line.cells.length > 0 && line.cells[0].kind == "play": Chip {
+            x: (parent.beside ? songs.x + songs.width : name.x + name.width) + 10 * G.u; y: (parent.beside ? songs.y : name.y) + name.height / 2 - self.height / 2;
+            pill: true; cell: line.cells[0]; list: root.list; clicked => { G.tap(root.list, line.n, 0); }
+        }
+        pills := HorizontalLayout {
+            x: parent.width - self.width; y: (line.at - (line.text != "" ? 18.5 : parent.led ? 7.5 - (parent.beside ? 5 : 0) : line.cells.length > 0 ? 3 : 5)) * G.u; width: self.preferred-width; height: 44 * G.u; spacing: 8 * G.u;
+            for cell[i] in line.cells: Rectangle {
+                // Play stands beside the name there.
+                property <bool> here: !head.led || cell.kind != "play";
+                width: self.here ? pill.width : 0px;
+                pill := Chip { x: 0; visible: parent.here; reach: parent.here ? 38 * G.u : 0px; pill: true; cell: cell; list: root.list; clicked => { G.tap(root.list, line.n, i); } }
+            }
+            if line.arrows: Round { list: 0; light: 34 * G.u; icon: "\u{e06e}"; size: 18 * G.u; ink: line.left ? G.ink : #827c8c80; label: "Earlier in " + line.title; clicked => { G.arrow(line.n, -1); } }
+            if line.arrows: Round { list: 0; light: 34 * G.u; icon: "\u{e06f}"; size: 18 * G.u; ink: line.right ? G.ink : #827c8c80; label: "Later in " + line.title; clicked => { G.arrow(line.n, 1); } }
+        }
+    }
+
+    // A shelf, or a line of a page of cards. It follows the finger, then slides to whole cards.
+    if line.kind == Kind.cards || line.kind == Kind.grid: shelf := Rectangle {
+        property <bool> songs: line.kind == Kind.grid;
+        property <int> columns: max(1, self.songs ? round((root.width / G.u + 16) / 376) : floor((root.width / G.u + self.gap) / (180 + self.gap)));
+        // A page of cards keeps them a little further apart than a shelf.
+        property <int> gap: line.deep == 0 ? 20 : 18;
+        property <length> step: self.songs ? (root.width + 16 * G.u) / self.columns : (180 + self.gap) * G.u;
+        property <length> low: self.songs ? 62 * G.u : 256 * G.u;
+        // Only whole cards show. Not cut in its height: the row below may lie closer.
+        swipe := SwipeGestureHandler {
+            property <length> by: G.gpu && self.swiping ? self.current-position.x - self.pressed-position.x : 0px;
+            x: 0; width: parent.columns * parent.step - (parent.songs ? 16 : parent.gap) * G.u;
+            handle-swipe-left: line.right;
+            handle-swipe-right: line.left;
+            swiped => { G.arrow(line.n - 1, self.current-position.x < self.pressed-position.x ? 1 : -1); }
+            Rectangle {
+                // Under a name of two lines the byline ends a little below the row.
+                y: 0; height: parent.height + 14 * G.u;
+                clip: line.arrows;
+                Rectangle {
+                    x: -line.at * shelf.step + swipe.by;
+                    animate x { duration: G.gpu && !swipe.swiping ? 380ms : 0ms; easing: cubic-bezier(0.215, 0.61, 0.355, 1); }
+                    for cell[i] in line.cells: Rectangle {
+                        property <int> column: floor(i / max(1, line.deep));
+                        x: self.column * shelf.step; y: mod(i, max(1, line.deep)) * shelf.low;
+                        width: shelf.step; height: shelf.low;
+                        // Those one step away are there too, to slide in; the others wait.
+                        property <bool> near: line.deep == 0 || abs(self.column - line.at + 0.5 - shelf.columns / 2) < shelf.columns * 1.5;
+                        if self.near && line.kind == Kind.cards: Card { x: 0; y: 0; cell: cell; on-row: line.n; n: i; }
+                        if self.near && line.kind == Kind.grid: Song { x: 0; y: 0; width: parent.width - 16 * G.u; height: 56 * G.u; grid: true; cell: cell; on-row: line.n; n: i; }
+                    }
+                }
+            }
+        }
+    }
+
+    if line.kind == Kind.song: Song { x: 0; y: root.room; opacity: G.dragging && G.drag-list == root.list && G.drag-from == line.n ? 0 : 1; height: (root.list == 2 ? 48 : 56) * G.u; list: root.list; layer: root.layer; cell: line.cells[0]; on-row: line.n; current: root.list == 1 ? line.n == G.at : line.cells[0].id == G.current; }
+
+    if line.kind == Kind.moods: Rectangle {
+        property <int> columns: max(1, floor((root.width / G.u + 14) / 204));
+        property <length> w: (root.width + 14 * G.u) / self.columns;
+        for cell[i] in line.cells: Press {
+            x: i * parent.w; y: 0; width: parent.w - 14 * G.u; height: 48 * G.u;
+            border-radius: 7.2 * G.u; background: #ffffff14; hover: #ffffff14; label: cell.title; list: 0;
+            clicked => { G.tap(root.list, line.n, i); }
+            Rectangle { x: 0; width: 6 * G.u; background: cell.color; border-top-left-radius: 7.2 * G.u; border-bottom-left-radius: 7.2 * G.u; }
+            Text { x: 20 * G.u; width: parent.width - 28 * G.u; text: cell.title; font-family: G.semi; font-size: 14.5 * G.u; color: G.ink; overflow: elide; }
+        }
+    }
+
+    if line.kind == Kind.top: Rectangle {
+        property <length> card: min(420 * G.u, root.width);
+        for cell[i] in line.cells: Rectangle {
+            x: i == 0 ? 0px : parent.card + 31 * G.u; y: i == 0 ? 0px : (10 + (i - 1) * 62) * G.u;
+            width: i == 0 ? parent.card : root.width - self.x; height: (i == 0 ? 236 : 56) * G.u;
+            if i == 0: Press {
+                border-radius: 14 * G.u; background: #ffffff12; glow: #ffffff12; hover: #ffffff0e; label: cell.title; list: 0;
+                clicked => { G.tap(root.list, line.n, 0); }
+                Art { x: 20 * G.u; y: 20 * G.u; size: 110 * G.u; radius: 8 * G.u; cell: cell; }
+                Text { x: 20 * G.u; y: 146 * G.u; width: parent.width - 40 * G.u; text: cell.title; font-family: G.bold; font-size: 26 * G.u; color: G.ink; overflow: elide; }
+                Text { x: 20 * G.u; y: 183 * G.u; width: parent.width - 102 * G.u; text: cell.by; font-size: 14 * G.u; color: G.muted; overflow: elide; }
+                property <bool> on: self.over || disc.over;
+                disc := Disc { x: parent.width - 70 * G.u; y: parent.height - 70 * G.u + (parent.on ? 0px : 6 * G.u); size: 52 * G.u; background: parent.on ? white : #ffffff66; ink: G.on-ink; label: "Play " + cell.title; clicked => { G.play(root.list, line.n, 0); } }
+            }
+            if i > 0: Song { cell: cell; on-row: line.n; n: i; }
+        }
+    }
+
+    // A playlist or an album: the first cell is itself, the others its buttons.
+    if line.kind == Kind.album: Rectangle {
+        if G.gpu && line.cells[0].cover.width > 0: Rectangle { x: 0; y: 18 * G.u; width: 232 * G.u; height: self.width; border-radius: 10 * G.u; background: G.bg; drop-shadow-offset-y: 10 * G.u; drop-shadow-blur: 40 * G.u; drop-shadow-color: #00000052; }
+        Art { x: 0; y: 18 * G.u; size: 232 * G.u; radius: 10 * G.u; cell: line.cells[0]; }
+        VerticalLayout {
+            x: 266 * G.u; y: 42 * G.u; width: parent.width - self.x; alignment: start;
+            Text { text: line.text; font-family: G.semi; font-size: 12 * G.u; color: G.muted; }
+            Rectangle { height: 5.5 * G.u; }
+            Text { text: line.title; font-family: G.bold; font-size: 40 * G.u; color: G.ink; wrap: word-wrap; overflow: elide; max-height: 98 * G.u; }
+            Rectangle { height: 5 * G.u; }
+            if line.cells[0].artists != "": Text { height: 20 * G.u; text: line.cells[0].artists; font-size: 15 * G.u; color: G.muted; overflow: elide; }
+            if line.cells[0].by != "": Text { height: 25 * G.u; vertical-alignment: bottom; text: line.cells[0].by; font-size: 13.5 * G.u; color: G.faint; overflow: elide; }
+            if line.about != "": Rectangle { height: 14 * G.u; }
+            if line.about != "": Text { max-width: 760 * G.u; max-height: 38 * G.u; text: line.about; font-size: 13.5 * G.u; color: G.muted; wrap: word-wrap; overflow: elide; }
+            Rectangle { height: 16 * G.u; }
+            Buttons { cells: line.cells; list: root.list; on-row: line.n; to: line.deep; }
+            if line.deep < line.cells.length: Rectangle { height: 4 * G.u; }
+            if line.deep < line.cells.length: Buttons { cells: line.cells; list: root.list; on-row: line.n; from: line.deep; to: line.cells.length; }
+        }
+    }
+
+    if line.kind == Kind.artist: Rectangle {
+        property <bool> more: line.deep < line.cells.length;
+        property <length> banner: root.height - (self.more ? 110 : 62) * G.u;
+        Rectangle { y: 0; height: parent.banner; border-radius: 14 * G.u; background: line.cells[0].cover.width > 0 ? transparent : G.accent.with-alpha(25%); }
+        if line.cells[0].cover.width > 0: Image { x: 0; y: 0; source: line.cells[0].cover; }
+        Text { x: 28 * G.u; y: parent.banner - 74 * G.u - self.height; width: parent.width - 56 * G.u; text: line.title; font-family: G.bold; font-size: 58 * G.u; color: white; overflow: elide; }
+        Text { x: 28 * G.u; y: parent.banner - 48 * G.u - self.height; text: line.text; font-size: 14 * G.u; color: G.muted; }
+        Buttons { x: 0; y: parent.banner + 21 * G.u; cells: line.cells; list: root.list; on-row: line.n; to: line.deep; }
+        if self.more: Buttons { x: 0; y: parent.banner + 69 * G.u; cells: line.cells; list: root.list; on-row: line.n; from: line.deep; to: line.cells.length; }
+    }
+
+    // My files: an album beside its songs, as on the web page.
+    if line.kind == Kind.local: Rectangle {
+        Art { x: 0; y: 22 * G.u; size: 148 * G.u; radius: 10 * G.u; cell: line.cells[0]; }
+        Text { x: 168 * G.u; y: 22 * G.u; width: parent.width - self.x; text: line.title; font-family: G.bold; font-size: 20 * G.u; color: G.ink; overflow: elide; }
+        Text { x: 168 * G.u; y: 50 * G.u; width: parent.width - self.x; text: line.text; font-size: 14 * G.u; color: G.muted; overflow: elide; }
+        for cell[i] in line.cells: Rectangle {
+            x: 168 * G.u; y: (80 + i * 44) * G.u; width: parent.width - self.x; height: 44 * G.u;
+            File { cell: cell; on-row: line.n; n: i; }
+        }
+    }
+    if line.kind == Kind.file: File { x: 168 * G.u; width: parent.width - self.x; cell: line.cells[0]; on-row: line.n; }
+
+    if line.kind == Kind.label && line.text != "": Text { x: parent.width - self.width - 2 * G.u; y: 27 * G.u; text: line.text; font-family: G.semi; font-size: 13 * G.u; color: G.muted; }
+    if line.kind == Kind.label: Text { x: 0; y: 25 * G.u; text: line.title; font-family: G.bold; font-size: 17 * G.u; color: G.ink; }
+    if line.kind == Kind.set || line.kind == Kind.range || line.kind == Kind.bands || line.kind == Kind.who || line.kind == Kind.code || line.kind == Kind.person: Setting { line: line; layer: root.layer; list: root.list; }
+
+    // Over a list: its buttons, then Sort and "Find in this list", which the Library has at the end.
+    if line.kind == Kind.tools: Rectangle {
+        y: line.at * G.u; height: 44 * G.u;
+        if line.deep > 0: Buttons { x: 0; width: self.preferred-width; cells: line.cells; list: root.list; on-row: line.n; from: 0; to: line.deep; }
+        HorizontalLayout {
+            x: line.last ? parent.width - self.width : 0px; width: self.preferred-width; height: 44 * G.u; spacing: 10 * G.u;
+            for cell[i] in line.cells: Rectangle {
+                width: i >= line.deep ? chip.width : 0px;
+                chip := Chip { x: 0; visible: i >= line.deep; reach: i >= line.deep ? self.high : 0px; pill: line.last; cell: cell; list: root.list; clicked => { G.tap(root.list, line.n, i); } }
+            }
+            if line.arrows: Rectangle {
+                width: 260 * G.u;
+                Rectangle {
+                    height: 38 * G.u; border-radius: 19 * G.u; background: #ffffff17; border-width: G.finding ? 1px : 0px; border-color: #ffffff40;
+                    Icon { x: 12 * G.u; size: 15 * G.u; text: "\u{e151}"; color: G.muted; }
+                    if G.find == "": Text { x: 35 * G.u; text: "Find in this list"; font-size: 14 * G.u; color: G.faint; }
+                    field := TextInput {
+                        x: 35 * G.u; width: parent.width - self.x - (G.find != "" ? count.width + 48 * G.u : 12 * G.u); height: parent.height; vertical-alignment: center; single-line: true;
+                        font-size: 14 * G.u; color: G.ink; selection-background-color: #ffffff40; selection-foreground-color: G.ink;
+                        text <=> G.find; accessible-role: text-input; accessible-label: "Find in this list";
+                        changed has-focus => { G.finding = self.has-focus; }
+                        edited => { G.found(); }
+                        accepted => { G.done(); }
+                        key-pressed(event) => { if event.text == Key.Escape { G.done(); return accept; } return reject; }
+                        property <int> asked: G.find-now;
+                        changed asked => { self.focus(); self.select-all(); }
+                    }
+                    TouchArea { clicked => { field.focus(); G.find-here(); } }
+                    Spot { list: root.list; }
+                    count := Text { x: parent.width - self.width - 40 * G.u; text: line.text; font-size: 12.5 * G.u; color: G.faint; }
+                    if G.find != "": Round { x: parent.width - 38 * G.u; width: 38 * G.u; light: 26 * G.u; list: root.list; icon: "\u{e1b2}"; size: 14 * G.u; label: "Clear"; clicked => { G.find = ""; G.found(); field.focus(); } }
+                }
+            }
+        }
+    }
+
+    if line.kind == Kind.suggest: Press {
+        layer: 3; list: 3; hover: #ffffff14;
+        border-radius: 8 * G.u; label: line.cells[0].title;
+        clicked => { G.tap(root.list, line.n, 0); }
+        Icon { x: 12 * G.u; size: 18 * G.u; text: line.cells[0].on ? "\u{e1f5}" : "\u{e151}"; color: G.muted; }
+        Text { x: 44 * G.u; width: parent.width - 60 * G.u; text: line.cells[0].title; font-size: 15 * G.u; color: G.ink; overflow: elide; }
+    }
+}
+
+// The rows near the screen; `total` is the height of them all.
+export component Rows inherits Flickable {
+    in property <[Row]> rows;
+    in property <int> list;
+    in property <float> total;
+    in property <int> layer;
+    mouse-drag-pan-enabled: false;
+    content-width: self.width;
+    content-height: max(self.height, root.total * G.u);
+    changed content-y => { G.scrolled(root.list, -self.content-y, self.height); }
+    changed height => { G.scrolled(root.list, -self.content-y, self.height); }
+    init => { G.scrolled(root.list, -self.content-y, self.height); }
+    for row in root.rows: Line { x: 0; y: row.y * G.u; width: root.width; height: row.h * G.u; line: row; list: root.list; layer: root.layer; }
+    // The song the mouse carries, over the others.
+    if G.dragging && G.drag-list == root.list: Rectangle {
+        x: 0; y: G.drag-y * G.u; width: root.width; height: 56 * G.u; border-radius: 8 * G.u; background: G.menu;
+        drop-shadow-blur: G.gpu ? 24 * G.u : 0px; drop-shadow-offset-y: 8 * G.u; drop-shadow-color: #00000073;
+        Song { list: root.list; layer: -2; cell: G.drag-cell; current: false; }
+    }
+    property <int> asked: G.probe;
+    changed asked => { G.here(-1, root.list, -1, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+    property <bool> carrying: G.dragging && G.drag-list == root.list;
+    changed carrying => { if self.carrying { G.frame(self.absolute-position.y, self.height); } }
+    property <int> pushed: G.pushes;
+    changed pushed => { if G.push-list == root.list { self.content-y = clamp(self.content-y - G.push, self.height - self.content-height, 0px); } }
+}
+
+export component Thumb inherits Rectangle {
+    in property <length> y-now;
+    in property <length> total;
+    width: 4 * G.u;
+    if root.total > root.height + 1px: Rectangle {
+        height: max(40 * G.u, root.height * (root.height / root.total));
+        y: (root.height - self.height) * clamp(-root.y-now / (root.total - root.height), 0, 1);
+        border-radius: 2 * G.u; background: #ffffff59;
+    }
+}
