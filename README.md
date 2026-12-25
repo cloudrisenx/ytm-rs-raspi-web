@@ -117,7 +117,7 @@ Run `dpkg --print-architecture` on the Pi to see which one its system is.
 | System | Raspberry Pi | State |
 | --- | --- | --- |
 | **32-bit** (`armhf`) | Pi 2 or newer | Ready-made program. Tested on a Pi 2B+; not tried on newer ones. |
-| **64-bit** (`arm64`) | Pi 3 or newer | The player builds (`raspi/Dockerfile.arm64`) and starts in an emulated arm64 container, but it has never been run on a 64-bit Pi, so sound, screen and speed are untested. No ready-made program yet. |
+| **64-bit** (`arm64`) | Pi 3 or newer | Ready-made programs since 0.3.0. The player only starts in an emulated arm64 container and the kiosk has never been run at all: nothing is tested on a 64-bit Pi, so sound, screen and speed are unknown. |
 | 32-bit, ARMv6 | Pi 1, Zero, Zero W | Does not work. |
 
 ### Memory use
@@ -145,6 +145,8 @@ The kiosk was drawing with the graphics chip, whose buffers may take some more. 
 
 3. Set a password and add the service, as in [Install on the Pi](raspi/README.md#install-on-the-pi).
 4. Open `http://PI-ADDRESS:8766` and enter the password.
+
+On a 64-bit system take `aeri-headless-arm64.tar.xz` instead (untested on real hardware). The release also has the kiosk, `aeri-kiosk-armv7.tar.xz` and `aeri-kiosk-arm64.tar.xz`, with its service files; see [the kiosk's README](raspi/kiosk/README.md).
 
 ## Usage
 
