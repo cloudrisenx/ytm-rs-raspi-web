@@ -15,3 +15,7 @@ result
 
 # Daftar tugas pribadi.
 /TASKS.md
+
+# Raspberry Pi fork: working notes and captures of the desktop app, for matching the web page to it.
+/raspi/web/desktop-ref/
+/raspi/web/PARITY.md

@@ -37,6 +37,8 @@ pub struct Shared {
 pub struct Browser {
     pub shared: Arc<Mutex<Shared>>,
     input: Option<mpsc::UnboundedSender<Value>>,
+    /// The last one started, which may still be ending.
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// The browser's commands for one thing done on the dashboard.
@@ -70,7 +72,12 @@ impl Browser {
         let (input, inputs) = mpsc::unbounded_channel();
         self.input = Some(input);
         let (shared, profile) = (self.shared.clone(), dir.join("signin-browser"));
-        std::thread::spawn(move || {
+        let before = self.thread.take();
+        self.thread = Some(std::thread::spawn(move || {
+            // Both use the same profile folder, and it removes that as it ends.
+            if let Some(before) = before {
+                let _ = before.join();
+            }
             let result = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(anyhow::Error::from).and_then(|rt| rt.block_on(run(&profile, &shared, inputs)));
             let _ = std::fs::remove_dir_all(&profile);
             let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -80,7 +87,7 @@ impl Browser {
                 log::warn!("sign-in browser: {e:#}");
                 shared.error = Some(format!("The browser failed: {e}"));
             }
-        });
+        }));
     }
 
     /// Closing the channel ends the browser.
@@ -131,6 +138,9 @@ async fn run(profile: &Path, shared: &Mutex<Shared>, mut inputs: mpsc::Unbounded
     let mut page = None;
     for _ in 0..150 {
         tokio::time::sleep(Duration::from_millis(400)).await;
+        if inputs.is_closed() {
+            return Ok(());
+        }
         let Ok(file) = std::fs::read_to_string(profile.join("DevToolsActivePort")) else { continue };
         let Some(port) = file.lines().next().and_then(|line| line.parse::<u16>().ok()) else { continue };
         let Ok(response) = http.get(format!("http://127.0.0.1:{port}/json/list")).send().await else { continue };

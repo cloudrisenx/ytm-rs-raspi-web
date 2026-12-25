@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::sources::{self, AddError, UserSource};
 
 pub fn list() -> Value {
-    let rows: Vec<Value> = sources::current().iter().map(|s| json!({ "id": s.id, "name": s.name, "host": s.host(), "enabled": s.enabled, "downloads": s.allow_downloads })).collect();
+    let rows: Vec<Value> = sources::current().iter().map(|s| json!({ "id": s.id, "name": s.name, "host": if s.id == "local-flac" { crate::player::local_source::folder_label().map_or_else(|| s.host(), |f| format!("Folder on this Raspberry Pi: {f}")) } else { s.host() }, "enabled": s.enabled, "downloads": s.allow_downloads })).collect();
     json!({ "sources": rows })
 }
 

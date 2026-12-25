@@ -1,22 +1,31 @@
 //! The player behind the web dashboard: the queue, the requests and the jam.
 
 mod play_queue;
+// The desktop's own, as it is.
+#[path = "../../src/ui/hidden.rs"]
+mod hidden;
+#[path = "../../src/ui/resume.rs"]
+#[allow(dead_code)] // places within long tracks, which are not kept here
+mod resume;
 pub(crate) mod local_source;
 mod web_api;
 mod web_auth;
 mod web_browser;
+mod web_covers;
 mod web_devices;
 mod web_jam;
 mod web_library;
 mod web_lyrics;
 mod web_playback;
 mod web_social;
+mod web_sound;
 mod web_sources;
 mod web_transfer;
+mod web_upload;
 
 use crate::*;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -32,6 +41,39 @@ use self::play_queue::{PlayQueue, Repeat, skip_to};
 use self::web_api::{Settings, card_item, song, song_item};
 use self::web_auth::Auth;
 
+/// The most songs a page may name in one call.
+const MAX_LIST: usize = 5000;
+
+const NO_FILES: &str = "In a jam everyone hears YouTube's recording, so a file from My files can't play.";
+const MOVED_ON: &str = "The queue has changed. Try again.";
+
+/// The songs heard of, for their covers and for playing them by id: the last few thousand.
+#[derive(Default)]
+struct Known {
+    new: HashMap<String, Track>,
+    old: HashMap<String, Track>,
+}
+
+impl Known {
+    /// A list a page plays from has `MAX_LIST` at most, so the newest one is always whole.
+    const HALF: usize = MAX_LIST * 2;
+
+    fn get(&self, id: &str) -> Option<&Track> {
+        self.new.get(id).or_else(|| self.old.get(id))
+    }
+
+    fn insert(&mut self, track: Track) {
+        if self.new.len() >= Self::HALF && !self.new.contains_key(&track.id) {
+            self.old = std::mem::take(&mut self.new);
+        }
+        self.new.insert(track.id.clone(), track);
+    }
+
+    fn values(&self) -> impl Iterator<Item = &Track> {
+        self.new.values().chain(self.old.values())
+    }
+}
+
 /// What a request left waiting wants from the core.
 #[derive(PartialEq)]
 enum Waiting {
@@ -41,6 +83,9 @@ enum Waiting {
     Home(bool),
     /// The shelves further down Home.
     HomeMore,
+    /// Listen again's own page, by its ask, and the pages after it, by their token.
+    ListenAgain(u64),
+    ListenAgainMore(String),
     /// The account's picture.
     Photo,
     Library,
@@ -60,9 +105,21 @@ enum Waiting {
     Download(String),
     /// A playlist change, by the playlist's id (a new one: by its title).
     Edit(String),
-    /// An album or playlist saved to the library, or taken out.
+    /// A song, album or playlist saved to the library, or taken out.
     Saved,
+    /// More of an artist's releases, by the artist's id and the place of the shelf.
+    Releases(String, usize),
 }
+
+/// An artist's page as last opened, for the releases it loads later.
+struct Releases {
+    artist: model::Link,
+    asked: Instant,
+    shelves: Vec<crate::backend::ArtistReleaseShelf>,
+}
+
+/// How many artists' pages can load more releases; the one opened longest ago goes first.
+const ARTISTS: usize = 10;
 
 /// What follows a long playlist's first page.
 struct Rest {
@@ -80,11 +137,13 @@ struct Player {
     queue: PlayQueue<Track>,
     /// The last search's songs: playing one of them queues them all.
     found: Vec<Track>,
-    // shortcut: every song ever searched is kept, for its cover; cap it if a run lasts weeks.
-    known: HashMap<String, Track>,
-    /// Covers of playlists, albums and artists, by their id.
-    art: HashMap<String, String>,
+    /// Whose list that is: an album's artists, or the artist of a page.
+    found_by: Vec<model::Link>,
+    known: Known,
+    art: web_covers::Covers,
     waiting: Vec<(Waiting, Instant, Request)>,
+    /// Requests whose body took its time come back here with it.
+    bodies: crossbeam_channel::Sender<(Request, String)>,
     loads: u64,
     generation: u64,
     paused: bool,
@@ -119,6 +178,9 @@ struct Player {
     library: web_library::State,
     social: web_social::State,
     rest: Option<Rest>,
+    releases: Vec<Releases>,
+    sounds: web_sound::Sounds,
+    uploads: web_upload::Uploads,
     devices: web_devices::State,
     browser: web_browser::Browser,
     /// A Last.fm sign-in waits for the listener to allow it.
@@ -134,9 +196,17 @@ impl Player {
     /// Start the queue's current song, as the interface does (ui/playback.rs).
     fn start(&mut self, at: Duration) {
         let Some(track) = self.queue.current().cloned() else { return };
+        self.devices.stop_waiting();
+        if self.devices.unplugged() {
+            // Waits there for Play; opened now, it would fail and lose its place.
+            self.stop_at(at);
+            self.playback.resume_at = Some(at);
+            return self.tell(web_devices::UNPLUGGED.to_owned());
+        }
         let (halt, song_of, song) = self.playback_starting(&track, at);
         self.audio.status.wanted_gen.store(self.generation, Ordering::Relaxed);
         self.audio.status.duration_ms.store(track.duration.map_or(0, |d| u64::from(d) * 1000), Ordering::Relaxed);
+        self.sound_start(Arc::default(), matches!(halt, AudioCmd::Handoff));
         self.audio.send(halt);
         self.audio.send(AudioCmd::Warm);
         (self.paused, self.loading, self.ended, self.error) = (false, true, false, None);
@@ -145,7 +215,7 @@ impl Player {
             self.radio = None;
         }
         self.ask_segments();
-        self.backend.request(Req::Play { video_id: track.id.clone(), generation: self.generation, at, report: at.is_zero(), song_of, song, ask: self.asked(&track) });
+        self.backend.request(Req::Play { video_id: track.id.clone(), generation: self.generation, at, listed_at: at, report: at.is_zero(), song_of, song, ask: self.asked(&track) });
     }
 
     fn ask_segments(&self) {
@@ -174,10 +244,21 @@ impl Player {
     /// Ask for the current song's radio, which joins the queue when it arrives.
     fn ask_radio(&mut self, advance: bool) {
         let Some(track) = self.queue.current() else { return };
-        let seed = track.id.clone();
+        // A file of My files has the radio of the YouTube song it was matched to.
+        let seed = rate_id(&track.id);
+        if seed.starts_with("local-") {
+            return self.no_radio();
+        }
         self.asks += 1;
         self.radio = Some((self.asks, advance));
         self.backend.request(Req::Radio { seed, song_of: None, smart: false, mix: None, ask: self.asks });
+    }
+
+    /// Nothing comes after the last song. One that still plays (Next was pressed) plays on.
+    fn no_radio(&mut self) {
+        if self.ended {
+            (self.loading, self.paused) = (false, true);
+        }
     }
 
     /// The song finished: the next one, or with autoplay its radio.
@@ -185,7 +266,7 @@ impl Player {
         if self.jam.guest() {
             (self.paused, self.ended) = (true, true);
             self.jam.ran_out();
-        } else if self.queue.repeat == Repeat::One || self.queue.next() {
+        } else if self.repeats_one() || self.queue_next() {
             self.start_anew();
         } else if self.settings.autoplay {
             (self.loading, self.ended, self.from) = (true, true, Duration::ZERO);
@@ -196,19 +277,12 @@ impl Player {
     }
 
     fn apply_settings(&self) {
-        use audio::{eq, reverb::RoomSize, stereo};
+        use audio::stereo;
         let s = &self.settings;
-        let gains = s.eq.map(|g| g.clamp(-eq::MAX_DB, eq::MAX_DB));
-        self.audio.set_eq(s.equalizer, &gains, s.no_clip, 0);
+        self.apply_sound(0, false);
         self.audio.set_normalize(if s.normalize { audio::Normalize::Normal } else { audio::Normalize::Off });
         let crossfeed = stereo::Crossfeed::ALL[usize::from(s.crossfeed).min(stereo::Crossfeed::ALL.len() - 1)];
         self.audio.set_stereo(stereo::Settings { crossfeed, mono: s.mono, balance: s.balance.clamp(-100, 100) });
-        self.audio.set_reverb(s.reverb.min(100), RoomSize::ALL[usize::from(s.room).min(RoomSize::ALL.len() - 1)], 0, false);
-        // One speed for every song (ytm-rs 0.5.1 keeps one per song): the playing song's, which the next shares.
-        let speed = self.audio.status.speed_arc();
-        speed.set(s.speed.clamp(0.5, 2.0));
-        speed.set_keep_pitch(s.keep_pitch);
-        speed.set_pitch(s.pitch.clamp(-12, 12));
         self.audio.set_skip_silence(s.skip_silence);
         self.audio.set_pause_fade(s.pause_fade);
     }
@@ -275,26 +349,36 @@ impl Player {
         // shortcut: written at most every 2 s (SD card); a power cut loses what came after.
         if self.dirty && self.saved_at.elapsed() >= Duration::from_secs(2) {
             (self.dirty, self.saved_at) = (false, Instant::now());
-            web_api::save_state(&self.dir, &self.queue.items, self.queue.at, self.audio.volume());
+            web_api::save_state(&self.dir, &self.queue.items, self.queue.at, self.audio.volume(), &self.library.asked, self.library.list.as_ref());
+            self.sounds.save(&self.dir);
         }
+        self.art.save(&self.dir, false);
     }
 
     fn remember(&mut self, track: &Track) {
         if let Some(album) = track.album.as_ref().and_then(|a| a.id.clone())
             && let Some(url) = model::pick(&track.thumbs, 226)
         {
-            self.art.entry(album).or_insert_with(|| url.to_owned());
+            self.art.note_first(&album, url);
         }
-        self.known.insert(track.id.clone(), track.clone());
+        if let Some(url) = model::pick(&track.thumbs, 226) {
+            self.art.note(&track.id, url);
+        }
+        self.known.insert(track.clone());
     }
 
     /// A card as the page's item, remembered so its cover (and playing it) works.
     fn item(&mut self, card: &model::Card) -> Value {
         match &card.target {
-            model::Target::Song(track) => self.remember(track),
+            model::Target::Song(track) => {
+                self.remember(track);
+                if track.thumbs.is_empty() && let Some(url) = model::pick(&card.thumbs, 226) {
+                    self.art.note(&track.id, url);
+                }
+            }
             model::Target::Album(id) | model::Target::Playlist(id) | model::Target::Artist(id) => {
                 if let Some(url) = model::pick(&card.thumbs, 226) {
-                    self.art.insert(id.clone(), url.to_owned());
+                    self.art.note(id, url);
                 }
             }
         }
@@ -324,11 +408,15 @@ impl Player {
     }
 
     fn pause(&mut self) {
+        self.devices.stop_waiting();
         self.paused = true;
         self.audio.send(AudioCmd::Pause);
     }
 
     fn resume(&mut self) {
+        if self.devices.unplugged() {
+            return self.tell(web_devices::UNPLUGGED.to_owned());
+        }
         if let Some(at) = self.playback.resume_at.take() {
             return self.start(at);
         }
@@ -339,8 +427,19 @@ impl Player {
         self.audio.send(AudioCmd::Resume);
     }
 
+    /// To the next song, past those of hidden artists.
+    fn queue_next(&mut self) -> bool {
+        let next = self.queue.following(|t| self.skips(t));
+        next.is_some_and(|at| self.queue.jump(at))
+    }
+
+    /// Repeat one plays the song again, unless its artist has been hidden since.
+    fn repeats_one(&self) -> bool {
+        self.queue.repeat == Repeat::One && !self.queue.current().is_some_and(|t| self.skips(t))
+    }
+
     fn skip(&mut self) {
-        if self.queue.next() {
+        if self.queue_next() {
             self.playback_skip();
         } else if self.settings.autoplay {
             self.ask_radio(true);
@@ -348,8 +447,10 @@ impl Player {
     }
 
     fn previous(&mut self) {
-        if self.audio.status.position() <= Duration::from_secs(3) {
-            self.queue.prev();
+        if self.audio.status.position() <= Duration::from_secs(3)
+            && let Some(at) = self.queue.preceding(|t| self.skips(t))
+        {
+            self.queue.jump(at);
         }
         self.start_anew();
     }
@@ -386,9 +487,15 @@ impl Player {
         (self.loading, self.paused, self.ended, self.error) = (false, true, true, Some(message));
     }
 
+    /// Where the song is, or where Play starts it: the audio engine knows only what it has open.
+    fn position(&self) -> Duration {
+        let open = || if self.loading { self.from } else { self.audio.status.position_smooth() };
+        self.playback.resume_at.unwrap_or_else(open)
+    }
+
     fn state(&self) -> Value {
         let status = &self.audio.status;
-        let position = if self.loading { self.from.as_secs_f64() } else { status.position_smooth().as_secs_f64() };
+        let position = self.position().as_secs_f64();
         let mut state = json!({
             "signed_in": self.backend.signed_in_now(),
             "track": self.queue.current().map(song),
@@ -401,6 +508,9 @@ impl Player {
             "queue": self.queue.items.iter().map(|t| {
                 let mut row = song(t);
                 row["by"] = json!(self.jam.added_by(&t.id));
+                if !self.jam.guest() && self.skips(t) {
+                    row["skipped"] = json!(true);
+                }
                 row
             }).collect::<Vec<_>>(),
             "repeat": match self.queue.repeat {
@@ -416,9 +526,12 @@ impl Player {
             "downloading": self.downloading,
             "jam": self.jam.state(),
         });
+        self.devices_state(&mut state);
         self.playback_state(&mut state);
         self.library_state(&mut state);
         self.social_state(&mut state);
+        self.sound_state(&mut state);
+        state["uploads"] = json!(self.backend.signed_in_now());
         state
     }
 
@@ -448,12 +561,18 @@ impl Player {
                     self.start(at);
                 }
             }
-            AudioEvent::Error(e) => self.retry_or_fail(e, self.audio.status.position_smooth()),
+            AudioEvent::Error(e) => {
+                let at = if self.loading { self.from } else { self.audio.status.position_smooth() };
+                if !self.devices_wait(at) {
+                    self.retry_or_fail(e, at);
+                }
+            }
             _ => {}
         }
     }
 
-    fn response(&mut self, response: Resp) {
+    fn response(&mut self, mut response: Resp) {
+        self.library_clean(&mut response);
         let Some(response) = self.playback_resp(response) else { return };
         let Some(response) = self.library_resp(response) else { return };
         let Some(response) = self.social_resp(response) else { return };
@@ -465,7 +584,7 @@ impl Player {
                     for track in &found.tracks {
                         self.remember(track);
                     }
-                    self.found = found.tracks.clone();
+                    (self.found, self.found_by) = (found.tracks.clone(), Vec::new());
                     let top = found.top.as_ref().map(|c| self.item(c));
                     let tracks: Vec<Value> = found.tracks.iter().take(4).map(song).collect();
                     let [artists, albums, playlists] = [&found.artists, &found.albums, &found.playlists].map(|cards| cards.iter().map(|c| self.item(c)).collect::<Vec<_>>());
@@ -502,9 +621,24 @@ impl Player {
                 let sections = self.home_sections(&page.shelves);
                 self.answer(&Waiting::HomeMore, 200, &json!({ "sections": sections, "more": page.continuation }));
             }
+            Resp::ListenAgain { asked, page, .. } => {
+                let items: Vec<Value> = page.cards.iter().map(|c| self.item(c)).collect();
+                self.answer(&Waiting::ListenAgain(asked), 200, &json!({ "title": "Listen again", "items": items, "more": page.continuation }));
+            }
+            Resp::ListenAgainMore { token, cards, continuation } => {
+                let items: Vec<Value> = cards.iter().map(|c| self.item(c)).collect();
+                self.answer(&Waiting::ListenAgainMore(token), 200, &json!({ "items": items, "more": continuation }));
+            }
+            // Asked for before another country was picked.
+            Resp::Explore(explore) if explore.asked != self.library.charts => {}
             Resp::Explore(explore) => {
                 let mut sections = Vec::new();
                 self.section(&mut sections, "New albums and singles", &explore.new_albums);
+                if !explore.countries.is_empty() {
+                    let name = |code: &str| if code == ytm::GLOBAL { tr!("nav-charts-global").to_owned() } else { i18n::country_name(code) };
+                    let countries: Vec<Value> = explore.countries.iter().map(|(code, on)| json!({ "code": code, "name": name(code), "on": on })).collect();
+                    sections.push(json!({ "title": tr!("nav-charts-country"), "countries": countries }));
+                }
                 self.section(&mut sections, "Charts", &explore.charts);
                 self.song_section(&mut sections, "Top songs", &explore.top);
                 for group in &explore.moods {
@@ -528,19 +662,45 @@ impl Player {
                 self.song_section(&mut sections, "Top songs", &page.top);
                 // The page's Play button queues these.
                 self.found = page.top.clone();
-                for shelf in &page.releases {
+                self.found_by = vec![model::Link { name: page.name.clone(), id: Some(page.id.clone()) }];
+                let ids = hidden::artist_ids(&page.id, &page.name, page.channel_id.as_deref(), &page.top);
+                for (i, shelf) in page.releases.iter().enumerate() {
+                    let had = sections.len();
                     self.section(&mut sections, &shelf.title, &shelf.cards);
+                    if sections.len() > had && matches!(shelf.load, crate::backend::ArtistReleaseLoad::Ready(_)) {
+                        sections[had]["shelf"] = json!(i);
+                    }
                 }
                 self.section(&mut sections, "Videos", &page.videos);
                 self.section(&mut sections, "From your library", &page.library);
                 self.section(&mut sections, "Playlists", &page.playlists);
                 self.section(&mut sections, "Fans might also like", &page.similar);
                 if let Some(url) = model::pick(&page.banner, 226) {
-                    self.art.entry(page.id.clone()).or_insert_with(|| url.to_owned());
+                    self.art.note_first(&page.id, url);
                 }
-                let banner = model::pick(&page.banner, 1080).map(|url| self.art.insert(format!("banner-{}", page.id), url.to_owned())).is_some();
-                let body = json!({ "title": page.name, "sections": sections, "banner": banner, "subscribers": page.subscribers, "monthly": page.monthly_audience });
+                let banner = model::pick(&page.banner, 1080).map(|url| self.art.note(&format!("banner-{}", page.id), url)).is_some();
+                let body = json!({ "title": page.name, "ids": ids, "sections": sections, "banner": banner, "subscribers": page.subscribers, "monthly": page.monthly_audience, "channel": page.channel_id, "subscribed": page.subscribed, "top_playlist": page.top_playlist, "description": page.description });
+                self.releases.retain(|r| r.artist.id.as_deref() != Some(&page.id));
+                self.releases.truncate(ARTISTS - 1);
+                self.releases.insert(0, Releases { artist: model::Link { name: page.name, id: Some(page.id.clone()) }, asked: page.asked, shelves: page.releases });
                 self.answer(&Waiting::Artist(page.id), 200, &body);
+            }
+            Resp::ArtistReleases { id, asked, shelf: at, page } => {
+                let want = Waiting::Releases(id.clone(), at);
+                let Some(shown) = self.releases.iter_mut().find(|r| r.asked == asked && r.artist.id.as_ref() == Some(&id)) else {
+                    return self.answer(&want, 404, &json!({ "error": "The artist's page was opened again. Try again." }));
+                };
+                let Some(shelf) = shown.shelves.get_mut(at) else { return };
+                let (had, loaded) = (shelf.cards.len(), page.is_some());
+                shelf.finish(page, &shown.artist);
+                let new = shelf.cards[had..].to_vec();
+                let more = matches!(shelf.load, crate::backend::ArtistReleaseLoad::Ready(_));
+                if loaded {
+                    let items: Vec<Value> = new.iter().map(|c| self.item(c)).collect();
+                    self.answer(&want, 200, &json!({ "items": items, "more": more }));
+                } else {
+                    self.answer(&want, 502, &json!({ "error": "The releases didn't load. Try again." }));
+                }
             }
             Resp::History(tracks) => self.list(&Waiting::History, None, tracks),
             Resp::Lyrics { video_id, lyrics, .. } => self.lyrics_arrived(video_id, lyrics),
@@ -557,11 +717,11 @@ impl Player {
                 }
                 if advance {
                     let paused = self.paused;
-                    if self.queue.next() {
+                    if self.queue_next() {
                         self.start_anew();
                         self.paused = paused;
                     } else {
-                        (self.loading, self.paused, self.ended) = (false, true, true);
+                        self.no_radio();
                     }
                 }
                 self.dirty = true;
@@ -570,7 +730,7 @@ impl Player {
                 if let Some((_, advance)) = self.radio.filter(|(asked, _)| *asked == ask) {
                     self.radio = None;
                     if advance {
-                        (self.loading, self.paused, self.ended) = (false, true, true);
+                        self.no_radio();
                     }
                 }
             }
@@ -585,7 +745,7 @@ impl Player {
                 self.dirty = true;
             }
             // Right after a restart the first ask often fails (sign-in not settled): try again, three times at most.
-            Resp::SongRating { video_id, round, rating: None } if round < 3 && self.queue.current().is_some_and(|t| t.id == video_id) => {
+            Resp::SongRating { video_id, round, rating: None } if round < 3 && self.queue.current().is_some_and(|t| rate_id(&t.id) == video_id) => {
                 self.backend.request(Req::SongRating { video_id, round: round + 1 });
             }
             Resp::Liked { video_id, .. } => self.rated(video_id, true),
@@ -604,6 +764,13 @@ impl Player {
             }
             Resp::AlreadyInPlaylist { id, .. } => self.answer(&Waiting::AddTo(id), 200, &json!({})),
             Resp::Collection { load, c, more } => {
+                if let Some(url) = model::pick(&c.thumbs, 226) {
+                    self.art.note(&c.id, url);
+                    // An album's own rows can come without a picture.
+                    for track in c.tracks.iter().filter(|t| c.is_album && t.thumbs.is_empty()) {
+                        self.art.note(&track.id, url);
+                    }
+                }
                 for track in &c.tracks {
                     self.remember(track);
                 }
@@ -622,11 +789,17 @@ impl Player {
                         row
                     })
                     .collect();
-                let body = json!({ "title": c.title, "id": c.id, "album": c.is_album, "owned": c.owned && !c.is_album, "description": c.description, "tracks": tracks, "more": more.then_some(load) });
+                let mut body = json!({ "title": c.title, "id": c.id, "album": c.is_album, "owned": c.owned && !c.is_album, "description": c.description, "byline": c.byline(), "counted": c.count.is_some(), "tracks": tracks, "more": more.then_some(load), "by": c.artists.iter().filter(|_| c.is_album).filter_map(|a| a.id.as_deref()).collect::<Vec<_>>() });
+                // With more on its way, the song may be further on than what's here.
+                if !c.is_album
+                    && let Some(at) = self.left_at(&c.id, c.tracks.first()).filter(|at| more || c.tracks.iter().any(|t| t.id == *at))
+                {
+                    body["resume"] = json!(at);
+                }
                 if more {
                     self.rest = Some(Rest { load, liked, first: c.tracks.first().map(|t| t.id.clone()), rows: Vec::new(), done: false });
                 }
-                self.found = c.tracks;
+                (self.found, self.found_by) = (c.tracks, if c.is_album { c.artists } else { Vec::new() });
                 self.answer(&Waiting::Playlist(load), 200, &body);
             }
             Resp::CollectionMore { load, tracks, set_ids, more, .. } => {
@@ -690,7 +863,7 @@ impl Player {
                     .filter_map(|card| {
                         let model::Target::Playlist(id) = &card.target else { return None };
                         if let Some(url) = model::pick(&card.thumbs, 226) {
-                            self.art.insert(id.clone(), url.to_owned());
+                            self.art.note(id, url);
                         }
                         Some(json!({ "id": id, "title": card.title, "subtitle": card.subtitle }))
                     })
@@ -698,9 +871,14 @@ impl Player {
                 let body = if library.playlists_failed { json!({ "error": "Your playlists didn't load. Try again." }) } else { json!({ "playlists": playlists }) };
                 self.answer(&Waiting::Library, if library.playlists_failed { 502 } else { 200 }, &body);
             }
-            Resp::LoggedIn(true) => self.answer(&Waiting::SignIn, 200, &json!({})),
+            Resp::LoggedIn(on) => {
+                forget_account();
+                if on {
+                    self.answer(&Waiting::SignIn, 200, &json!({}));
+                }
+            }
             Resp::Account { photo, .. } => {
-                let found = photo.map(|url| self.art.insert("account".to_owned(), url)).is_some() || self.art.contains_key("account");
+                let found = photo.map(|url| self.art.note("account", &url)).is_some() || self.art.get("account").is_some();
                 self.answer(&Waiting::Photo, 200, &json!({ "photo": found }));
             }
             Resp::Channels(channels) => {
@@ -712,7 +890,10 @@ impl Player {
             Resp::SwitchedChannel { error, .. } => {
                 let (status, body) = match error {
                     Some(e) => (502, json!({ "error": e })),
-                    None => (200, json!({})),
+                    None => {
+                        forget_account();
+                        (200, json!({}))
+                    }
                 };
                 self.answer(&Waiting::SwitchChannel, status, &body);
             }
@@ -736,6 +917,7 @@ impl Player {
             if let Some(section) = sections.get_mut(before) {
                 section["strapline"] = json!(shelf.strapline.as_ref().filter(|_| !shelf.own));
                 section["speed_dial"] = json!(shelf.speed_dial);
+                section["more_params"] = json!(shelf.more.as_ref().filter(|m| m.id == ytm::LISTEN_AGAIN).and_then(|m| m.params.as_deref()));
             }
         }
         sections
@@ -749,6 +931,10 @@ impl Player {
     }
 
     fn rated(&mut self, id: String, ok: bool) {
+        // It was shown as done already.
+        if !ok {
+            self.devices.forget_rating(&id);
+        }
         let (status, body) = if ok { (200, self.state()) } else { (502, json!({ "error": "The rating didn't save." })) };
         self.answer(&Waiting::Rating(id), status, &body);
     }
@@ -767,7 +953,7 @@ impl Player {
             self.remember(track);
         }
         let body = json!({ "title": title, "tracks": tracks.iter().map(song).collect::<Vec<_>>() });
-        self.found = tracks;
+        (self.found, self.found_by) = (tracks, Vec::new());
         self.answer(want, 200, &body);
     }
 
@@ -787,7 +973,14 @@ impl Player {
         }
     }
 
-    fn handle(&mut self, request: Request, covers: &tokio::runtime::Runtime, http: &reqwest::Client) {
+    /// Whether the song at `index` isn't the one meant (`is`), for a queue that has moved on since it
+    /// was pressed.
+    fn moved_on(&self, index: u64, is: &Value) -> bool {
+        is.as_str().is_some_and(|is| self.queue.items.get(index as usize).is_none_or(|t| t.id != is))
+    }
+
+    /// `body`: a POST's, when it has been read already.
+    fn handle(&mut self, request: Request, body: Option<String>, covers: &tokio::runtime::Runtime, http: &reqwest::Client) {
         let url = request.url().to_owned();
         let (path, query) = url.split_once('?').unwrap_or((&url, ""));
         let get = *request.method() == Method::Get;
@@ -828,7 +1021,7 @@ impl Player {
             let explore = param("explore") == "1";
             // `params`: the mood chip picked above Home.
             let mood = Some(param("params")).filter(|p| !p.is_empty());
-            let ask = if explore { Req::Explore(Vec::new()) } else { Req::Home(mood, false) };
+            let ask = if explore { Req::Explore(Vec::new(), self.library.charts.clone()) } else { Req::Home(mood, false) };
             return self.wait(Waiting::Home(explore), request, ask);
         }
         if get && (path == "/api/album" || path == "/api/artist") {
@@ -855,6 +1048,18 @@ impl Player {
             }
             return self.wait(Waiting::History, request, Req::History);
         }
+        // `params`: those Home's shelf came with; `more`: the token for the next page.
+        if get && path == "/api/listenagain" {
+            if !self.backend.signed_in_now() {
+                return reply(request, 403, &json!({ "error": "Sign in to see what to listen to again." }));
+            }
+            let more = param("more");
+            if !more.is_empty() {
+                return self.wait(Waiting::ListenAgainMore(more.clone()), request, Req::ListenAgainMore(more));
+            }
+            self.asks += 1;
+            return self.wait(Waiting::ListenAgain(self.asks), request, Req::ListenAgain(Some(param("params")).filter(|p| !p.is_empty()), self.asks));
+        }
         if get && path == "/api/lyrics" {
             return self.lyrics_get(request);
         }
@@ -872,16 +1077,16 @@ impl Player {
             return web_auth::send(request, 200, "image/jpeg", frame, "no-store");
         }
         if get && path == "/api/speaker" {
-            return reply(request, 200, &speaker_state());
+            std::thread::spawn(move || reply(request, 200, &speaker_state()));
+            return;
         }
         if get && path == "/api/outputs" {
-            return reply(request, 200, &self.outputs());
+            let ask = self.outputs();
+            std::thread::spawn(move || reply(request, 200, &ask()));
+            return;
         }
         if get && let Some(id) = path.strip_prefix("/api/local/cover/") {
-            return match local_source::cover(id) {
-                Some((bytes, mime)) => web_auth::send(request, 200, mime, bytes, "private, max-age=86400"),
-                None => web_auth::send(request, 404, "text/plain", b"No cover".to_vec(), "no-store"),
-            };
+            return local_cover(request, id.to_owned());
         }
         if get && path == "/api/local" {
             return reply(request, 200, &local_source::library());
@@ -889,12 +1094,15 @@ impl Player {
         if get && path == "/api/sources" {
             return reply(request, 200, &web_sources::list());
         }
+        if get && path == "/api/song_sounds" {
+            return reply(request, 200, &self.sound_list());
+        }
         if get && path == "/api/settings" {
             return reply(request, 200, &self.settings_body());
         }
         // Asked when the page finds itself signed in; then served as /api/cover/account.
         if get && path == "/api/photo" {
-            self.art.remove("account");
+            self.art.forget("account");
             if !self.backend.signed_in_now() {
                 return reply(request, 200, &json!({ "photo": false }));
             }
@@ -907,12 +1115,13 @@ impl Player {
             return self.wait(Waiting::Channels, request, Req::Channels);
         }
         if get && path == "/api/downloads" {
-            let tracks = downloads::all();
+            let mut tracks = downloads::all();
+            tracks.retain(|t| !self.library.hiding.by_artist(t));
             for track in &tracks {
                 self.remember(track);
             }
             let body = json!({ "title": "Downloads", "tracks": tracks.iter().map(song).collect::<Vec<_>>() });
-            self.found = tracks;
+            (self.found, self.found_by) = (tracks, Vec::new());
             return reply(request, 200, &body);
         }
         if get && path == "/api/spotify" {
@@ -940,29 +1149,35 @@ impl Player {
         }
         if get && let Some(id) = path.strip_prefix("/api/cover/") {
             if let Some(file) = id.strip_prefix("local-") {
-                return match local_source::cover(file) {
-                    Some((bytes, mime)) => web_auth::send(request, 200, mime, bytes, "private, max-age=86400"),
-                    None => web_auth::send(request, 404, "text/plain", b"No cover".to_vec(), "no-store"),
-                };
+                return local_cover(request, file.to_owned());
             }
-            let listed = self.known.get(id).and_then(|t| model::pick(&t.thumbs, 226)).or_else(|| self.art.get(id).map(String::as_str));
-            // An artist's banner is wide and drawn large; everything else is a small square.
-            let Some(url) = listed.map(|u| if id.starts_with("banner-") { model::sized_for(u, 1080, true) } else { model::sized(u, 226) }) else {
+            // `large`: for Now playing and the head of a list, where it is drawn at 230 to 500 pixels.
+            let px = if param("size") == "large" { 544 } else { 226 };
+            let listed = self.known.get(id).and_then(|t| model::pick(&t.thumbs, px)).or_else(|| self.art.get(id));
+            // An artist's banner is wide and drawn large; everything else is a square.
+            let Some(url) = listed.map(|u| if id.starts_with("banner-") { model::sized_for(u, 1080, true) } else { model::sized(u, px) }) else {
+                self.art.miss(id);
                 return reply(request, 404, &json!({ "error": "No cover." }));
             };
             let http = http.clone();
             covers.spawn(async move {
-                let image = async {
-                    let response = http.get(url).timeout(Duration::from_secs(10)).send().await?.error_for_status()?;
+                let image = async || {
+                    let response = http.get(&url).timeout(Duration::from_secs(8)).send().await?.error_for_status()?;
                     let kind = response.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("image/jpeg").to_owned();
-                    anyhow::Ok((kind, response.bytes().await?.to_vec()))
+                    reqwest::Result::Ok((kind, response.bytes().await?.to_vec()))
                 };
-                match image.await {
+                let mut got = image().await;
+                // A line that drops for a moment gets one more try; a picture that isn't there doesn't.
+                if got.as_ref().is_err_and(|e| !e.status().is_some_and(|s| s.is_client_error())) {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    got = image().await;
+                }
+                match got {
                     Ok((kind, bytes)) => {
                         web_auth::send(request, 200, &kind, bytes, "private, max-age=86400");
                     }
                     Err(e) => {
-                        log::info!("cover: {e:#}");
+                        log::info!("cover: {:#}", anyhow::Error::from(e.without_url()));
                         reply(request, 502, &json!({ "error": "The cover didn't load." }));
                     }
                 }
@@ -979,9 +1194,39 @@ impl Player {
         if *request.method() != Method::Post {
             return reply(request, 404, &json!({ "error": "Not found." }));
         }
-        let mut body = String::new();
+        // A part of a file for My files. On its own thread: a slow line must not hold up the player.
+        if path == "/api/local/add" {
+            let part = local_source::Part { key: param("key"), name: param("name"), root: param("root").parse().unwrap_or(0), offset: param("offset").parse().unwrap_or(0), size: param("size").parse().unwrap_or(0) };
+            std::thread::spawn(move || match local_source::add(&part, request.as_reader()) {
+                Ok(body) => reply(request, 200, &body),
+                Err((status, error)) => reply(request, status, &json!({ "error": error })),
+            });
+            return;
+        }
+        // The same for a song on its way to the account's uploads.
+        if path == "/api/upload" {
+            let part = local_source::Part { key: param("key"), name: param("name"), root: 0, offset: param("offset").parse().unwrap_or(0), size: param("size").parse().unwrap_or(0) };
+            return self.upload(request, part);
+        }
         // A pasted cookie runs to several KB; a long list's ids to more.
-        let _ = request.as_reader().take(128 * 1024).read_to_string(&mut body);
+        let read = |request: &mut Request| {
+            let mut body = String::new();
+            let _ = request.as_reader().take(512 * 1024).read_to_string(&mut body);
+            body
+        };
+        let body = match body {
+            Some(body) => body,
+            None if web_auth::at_hand(&request) => read(&mut request),
+            // Still on its way: a phone that stops sending must not stop the music.
+            None => {
+                let bodies = self.bodies.clone();
+                std::thread::spawn(move || {
+                    let body = read(&mut request);
+                    let _ = bodies.send((request, body));
+                });
+                return;
+            }
+        };
         let body: Value = serde_json::from_str(&body).unwrap_or_default();
         let id = body["id"].as_str().unwrap_or_default();
         self.dirty = true;
@@ -997,7 +1242,10 @@ impl Player {
         if path.starts_with("/api/playlist/") {
             return self.edit_playlist(request, path, &body);
         }
-        let transport = ["/api/play", "/api/queue", "/api/pause", "/api/resume", "/api/next", "/api/prev", "/api/seek", "/api/radio", "/api/shuffle", "/api/repeat", "/api/remove"];
+        if self.jam.open() && id.starts_with("local-") && ["/api/play", "/api/queue", "/api/radio"].contains(&path) {
+            return reply(request, 409, &json!({ "error": NO_FILES }));
+        }
+        let transport = ["/api/play", "/api/queue", "/api/pause", "/api/resume", "/api/next", "/api/prev", "/api/seek", "/api/radio", "/api/shuffle", "/api/repeat", "/api/remove", "/api/play_list", "/api/queue/clear", "/api/queue/remove", "/api/queue/move"];
         if self.jam.guest() && transport.contains(&path) {
             return match self.guest_request(path, &body) {
                 Ok(()) => reply(request, 200, &self.state()),
@@ -1005,6 +1253,15 @@ impl Player {
             };
         }
         match path {
+            "/api/local/delete" => {
+                let ids: Vec<&str> = body["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                let ids: Vec<String> = ids.into_iter().map(str::to_owned).collect();
+                std::thread::spawn(move || match local_source::delete(&ids.iter().map(String::as_str).collect::<Vec<_>>()) {
+                    Ok(_) => reply(request, 200, &local_source::library()),
+                    Err(error) => reply(request, 500, &json!({ "error": error })),
+                });
+                return;
+            }
             "/api/jam/start" => self.jam_open(jam::new_code(), true, body["name"].as_str().unwrap_or_default()),
             "/api/jam/join" => {
                 let Some(code) = jam::normalize_code(body["code"].as_str().unwrap_or_default()) else {
@@ -1027,25 +1284,36 @@ impl Player {
                     self.audio.send(AudioCmd::Stop);
                     crate::audio::RELEASED.store(true, Ordering::Relaxed);
                 }
-                if let Err(error) = speaker_set(on, self.outputs()["current"].as_str().unwrap_or_default()) {
-                    crate::audio::RELEASED.store(false, Ordering::Relaxed);
-                    return reply(request, 500, &json!({ "error": error }));
-                }
-                if !on {
-                    crate::audio::RELEASED.store(false, Ordering::Relaxed);
-                }
-                return reply(request, 200, &speaker_state());
+                let output = self.devices.output().to_owned();
+                std::thread::spawn(move || {
+                    let set = speaker_set(on, &output);
+                    if !on || set.is_err() {
+                        crate::audio::RELEASED.store(false, Ordering::Relaxed);
+                    }
+                    match set {
+                        Ok(()) => reply(request, 200, &speaker_state()),
+                        Err(error) => reply(request, 500, &json!({ "error": error })),
+                    }
+                });
+                return;
             }
-            "/api/play" | "/api/resume" | "/api/next" | "/api/prev" | "/api/swap" if crate::audio::RELEASED.load(Ordering::Relaxed) => {
+            "/api/play" | "/api/play_list" | "/api/resume" | "/api/next" | "/api/prev" | "/api/swap" if crate::audio::RELEASED.load(Ordering::Relaxed) => {
                 return reply(request, 409, &json!({ "error": "This Pi is a network speaker now. Turn that off in Settings > Sound to play here." }));
             }
             "/api/outputs" => {
-                self.outputs_post(&body);
-                // The speaker follows the output picked here: it starts again on the new one.
-                if crate::audio::RELEASED.load(Ordering::Relaxed) && body.get("output").is_some() {
-                    let _ = speaker_set(true, self.outputs()["current"].as_str().unwrap_or_default());
+                if !self.outputs_post(&body) {
+                    return reply(request, 400, &json!({ "error": "That isn't an output." }));
                 }
-                return reply(request, 200, &self.outputs());
+                // The speaker follows the output picked here: it starts again on the new one.
+                let speaker = (crate::audio::RELEASED.load(Ordering::Relaxed) && body.get("output").is_some()).then(|| self.devices.output().to_owned());
+                let ask = self.outputs();
+                std::thread::spawn(move || {
+                    if let Some(output) = speaker {
+                        let _ = speaker_set(true, &output);
+                    }
+                    reply(request, 200, &ask());
+                });
+                return;
             }
             "/api/lastfm" => {
                 if body["disconnect"] == true {
@@ -1088,7 +1356,7 @@ impl Player {
                 if let Some((_, gains)) = audio::eq::PRESETS.iter().find(|(name, _)| body["preset"] == *name) {
                     self.settings.eq = *gains;
                 }
-                self.settings.save(&self.dir);
+                self.usual_settings().save(&self.dir);
                 self.apply_settings();
                 self.ask_segments();
                 return reply(request, 200, &self.settings_body());
@@ -1105,11 +1373,58 @@ impl Player {
                     return self.wait(Waiting::Edit(id.to_owned()), request, Req::Subscribe { channel_id: id.to_owned(), on });
                 }
                 let target = match body["kind"].as_str() {
+                    Some("song") => match self.known.get(id) {
+                        Some(track) => model::Target::Song(track.clone()),
+                        None => return reply(request, 404, &json!({ "error": "Search for the song again." })),
+                    },
                     Some("album") => model::Target::Album(id.to_owned()),
                     Some("playlist") => model::Target::Playlist(id.to_owned()),
-                    _ => return reply(request, 400, &json!({ "error": "Only albums and playlists are saved." })),
+                    _ => return reply(request, 400, &json!({ "error": "Only songs, albums and playlists are saved." })),
                 };
                 return self.wait(Waiting::Saved, request, Req::SaveToLibrary { target, save: on });
+            }
+            "/api/artist/releases" => {
+                let Some(at) = body["shelf"].as_u64().map(|at| at as usize) else {
+                    return reply(request, 400, &json!({ "error": "Which releases?" }));
+                };
+                let Some(shown) = self.releases.iter_mut().find(|r| r.artist.id.as_deref() == Some(id)) else {
+                    return reply(request, 404, &json!({ "error": "Open the artist's page again." }));
+                };
+                let asked = shown.asked;
+                let Some(shelf) = shown.shelves.get_mut(at) else {
+                    return reply(request, 404, &json!({ "error": "Open the artist's page again." }));
+                };
+                let want = Waiting::Releases(id.to_owned(), at);
+                // shortcut: two pages open on one artist share the place in the list, so the second gets what follows.
+                return match shelf.start() {
+                    Some(source) => self.wait(want, request, Req::ArtistReleases { id: id.to_owned(), asked, shelf: at, source }),
+                    None if matches!(shelf.load, crate::backend::ArtistReleaseLoad::Exhausted) => reply(request, 200, &json!({ "items": [], "more": false })),
+                    // Asked for already: this one hears of it too.
+                    None => self.waiting.push((want, Instant::now(), request)),
+                };
+            }
+            "/api/song_sound" => {
+                if self.queue.current().is_none() {
+                    return reply(request, 400, &json!({ "error": "Nothing is playing." }));
+                }
+                self.sound_remember(body["on"] == true);
+            }
+            "/api/song_sound/forget" => {
+                if id.is_empty() && body["all"] != true {
+                    return reply(request, 400, &json!({ "error": "Which song?" }));
+                }
+                self.sound_forget((body["all"] != true).then_some(id));
+                return reply(request, 200, &self.sound_list());
+            }
+            "/api/upload/delete" => return self.upload_delete(request, id),
+            // Another country's charts for Explore, which is answered as /api/home?explore=1 is.
+            "/api/charts" => {
+                let country = body["country"].as_str().unwrap_or_default();
+                if country != ytm::GLOBAL && locale::country(country).is_none() {
+                    return reply(request, 400, &json!({ "error": "Which country?" }));
+                }
+                self.library.charts = Some(country.to_owned());
+                return self.wait(Waiting::Home(true), request, Req::Explore(Vec::new(), self.library.charts.clone()));
             }
             "/api/radio" => {
                 let Some(track) = self.known.get(id).cloned() else {
@@ -1118,10 +1433,28 @@ impl Player {
                 let playing = self.queue.current().is_some_and(|t| t.id == track.id) && !self.ended;
                 self.queue.items = vec![track];
                 self.queue.jump(0);
+                self.note_asked(&[]);
                 if !playing {
                     self.start_anew();
                 }
                 self.ask_radio(false);
+            }
+            // Several at once, each of them once. A file goes as the YouTube song it was matched to, if any.
+            "/api/add_to_playlist" if body.get("ids").is_some() => {
+                if !self.backend.signed_in_now() {
+                    return reply(request, 403, &json!({ "error": "Sign in first." }));
+                }
+                let playlist = body["playlist"].as_str().unwrap_or_default().to_owned();
+                if playlist.is_empty() {
+                    return reply(request, 400, &json!({ "error": "Which playlist?" }));
+                }
+                let mut had = HashSet::new();
+                let tracks: Vec<Track> = named(&body["ids"]).into_iter().flatten().map(rate_id).filter(|id| !id.starts_with("local-") && had.insert(id.clone())).filter_map(|id| self.known.get(&id).cloned()).collect();
+                if tracks.is_empty() {
+                    return reply(request, 400, &json!({ "error": "No songs to save." }));
+                }
+                let ask = Req::AddToPlaylist { playlist_id: playlist.clone(), tracks, duplicates: ytm::Duplicates::Skip, done: false };
+                return self.wait(Waiting::AddTo(playlist), request, ask);
             }
             "/api/like" | "/api/add_to_playlist" => {
                 if !self.backend.signed_in_now() {
@@ -1183,10 +1516,16 @@ impl Player {
                 return self.wait(Waiting::Download(track.title.clone()), request, Req::Download { track, for_video: None });
             }
             "/api/delete_download" => {
-                if let Err(e) = downloads::delete(id) {
-                    log::warn!("delete download {id}: {e:#}");
-                    return reply(request, 502, &json!({ "error": "The download couldn't be deleted." }));
-                }
+                // It waits for a download that is being written just then.
+                let (id, state) = (id.to_owned(), self.state());
+                std::thread::spawn(move || match downloads::delete(&id) {
+                    Ok(_) => reply(request, 200, &state),
+                    Err(e) => {
+                        log::warn!("delete download {id}: {e:#}");
+                        reply(request, 502, &json!({ "error": "The download couldn't be deleted." }));
+                    }
+                });
+                return;
             }
             "/api/sources" => {
                 let id = body["id"].as_str().unwrap_or_default().to_owned();
@@ -1225,24 +1564,54 @@ impl Player {
                     return;
                 }
             }
-            "/api/play" if self.jam.open() && id.starts_with("local-") => {
-                return reply(request, 409, &json!({ "error": "In a jam everyone hears YouTube's recording, so a file from My files can't play." }));
-            }
             "/api/swap" if self.jam.open() => {
                 return reply(request, 409, &json!({ "error": "In a jam everyone hears the same YouTube recording." }));
+            }
+            // A list in the queue's place, from the song at `index`.
+            "/api/play_list" => {
+                let (Some(ids), Some(index)) = (named(&body["ids"]), body["index"].as_u64()) else {
+                    return reply(request, 400, &json!({ "error": "No songs to play." }));
+                };
+                let Some(first) = ids.get(index as usize) else {
+                    return reply(request, 400, &json!({ "error": "That isn't in the list." }));
+                };
+                if self.jam.open() && first.starts_with("local-") {
+                    return reply(request, 409, &json!({ "error": NO_FILES }));
+                }
+                let jam = self.jam.open();
+                let songs: Vec<(usize, Track)> = ids.iter().enumerate().filter(|(_, id)| !(jam && id.starts_with("local-"))).filter_map(|(i, id)| Some((i, self.known.get(id)?.clone()))).collect();
+                let Some(at) = songs.iter().position(|(i, _)| *i == index as usize) else {
+                    return reply(request, 404, &json!({ "error": "Search for the song again." }));
+                };
+                self.queue.items = songs.into_iter().map(|(_, t)| t).collect();
+                self.queue.jump(at);
+                self.note_asked(&[]);
+                self.note_list(body["list"].as_str().unwrap_or_default());
+                self.radio = None;
+                self.start_anew();
             }
             "/api/play" => {
                 if let Some((album, at)) = local_source::album_of(id) {
                     // A file from My files plays as itself, and the album after it.
                     self.queue.items = album;
                     self.queue.jump(at);
+                    self.note_asked(&[]);
                 } else if let Some(index) = body["index"].as_u64() {
+                    if self.moved_on(index, &body["is"]) {
+                        return reply(request, 409, &json!({ "error": MOVED_ON }));
+                    }
                     if !self.queue.jump(index as usize) {
                         return reply(request, 400, &json!({ "error": "That isn't in the queue." }));
                     }
                 } else if let Some(at) = self.found.iter().position(|t| t.id == id) {
                     self.queue.items = self.found.clone();
                     self.queue.jump(at);
+                    self.note_asked(&self.found_by.clone());
+                    self.note_list(body["list"].as_str().unwrap_or_default());
+                    // Play on a list opened before the artist of its first song was hidden.
+                    if self.queue.current().is_some_and(|t| self.by_hidden_artist(t)) {
+                        self.queue_next();
+                    }
                 } else if let Some(at) = self.queue.items.iter().position(|t| t.id == id) {
                     self.queue.jump(at);
                 } else {
@@ -1264,6 +1633,9 @@ impl Player {
                 if self.queue.items.len() <= at {
                     return reply(request, 400, &json!({ "error": "Nothing is playing." }));
                 }
+                if self.moved_on(at as u64, &body["is"]) {
+                    return reply(request, 409, &json!({ "error": "Another song plays now." }));
+                }
                 self.remember(&track);
                 if let Some(codec) = body["codec"].as_str() {
                     crate::backend::force_codec(&track.id, codec == "opus");
@@ -1271,19 +1643,27 @@ impl Player {
                 self.queue.items[at] = track;
                 self.radio = None;
                 self.reopened = false;
-                self.start(Duration::from_secs_f64(body["position"].as_f64().unwrap_or(0.0).max(0.0)));
+                self.start(Duration::from_secs_f64(body["position"].as_f64().unwrap_or(0.0).clamp(0.0, 86_400.0)));
             }
+            // One song, or a whole list as `ids`.
             "/api/queue" => {
-                let Some(track) = self.known.get(id) else {
-                    return reply(request, 404, &json!({ "error": "Search for the song again." }));
+                let ids = if body.get("ids").is_some() { named(&body["ids"]) } else { Some(vec![id]) };
+                let Some(ids) = ids else {
+                    return reply(request, 400, &json!({ "error": "No songs to add." }));
                 };
-                let track = track.clone();
-                let added = track.id.clone();
+                let jam = self.jam.open();
+                let tracks: Vec<Track> = ids.iter().filter(|id| !(jam && id.starts_with("local-"))).filter_map(|id| self.known.get(id).cloned()).collect();
+                if tracks.is_empty() {
+                    let (status, error) = if jam && ids.iter().all(|id| id.starts_with("local-")) { (409, NO_FILES) } else { (404, "Search for the song again.") };
+                    return reply(request, status, &json!({ "error": error }));
+                }
+                let added: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
                 // `next`: right after the playing song.
                 let end = self.queue.items.len();
                 let at = if body["next"] == true { (self.queue.at + 1).min(end) } else { end };
-                self.queue.items.insert(at, track);
-                if self.queue.items.len() == 1 {
+                self.queue.items.splice(at..at, tracks);
+                if end == 0 {
+                    self.queue.jump(0);
                     self.start_anew();
                 }
                 self.host_added(&added);
@@ -1298,8 +1678,32 @@ impl Player {
                 }
             }
             "/api/remove" => {
+                if self.moved_on(body["index"].as_u64().unwrap_or(0), &body["is"]) {
+                    return reply(request, 409, &json!({ "error": MOVED_ON }));
+                }
                 if !body["index"].as_u64().is_some_and(|at| self.queue.remove(at as usize)) {
                     return reply(request, 400, &json!({ "error": "That song can't be removed." }));
+                }
+            }
+            "/api/queue/clear" => self.queue.remove_all(|_| true),
+            // Each with its id: the queue may have changed since the page drew it.
+            "/api/queue/remove" => {
+                let items: Option<Vec<(usize, &str)>> = body["items"].as_array().filter(|items| (1..=MAX_LIST).contains(&items.len())).and_then(|items| items.iter().map(|i| Some((i["index"].as_u64()? as usize, i["id"].as_str()?))).collect());
+                let Some(items) = items else {
+                    return reply(request, 400, &json!({ "error": "Which songs?" }));
+                };
+                if items.iter().any(|(at, id)| self.queue.items.get(*at).is_none_or(|t| t.id != *id)) {
+                    return reply(request, 409, &json!({ "error": "The queue has changed. Try again." }));
+                }
+                let places: HashSet<usize> = items.iter().map(|(at, _)| *at).collect();
+                self.queue.remove_all(|at| places.contains(&at));
+            }
+            "/api/queue/move" => {
+                let (Some(from), Some(to)) = (body["from"].as_u64(), body["to"].as_u64()) else {
+                    return reply(request, 400, &json!({ "error": "From where to where?" }));
+                };
+                if self.queue.items.get(from as usize).is_none_or(|t| t.id != id) || !self.queue.shift(from as usize, to as usize) {
+                    return reply(request, 409, &json!({ "error": "The queue has changed. Try again." }));
                 }
             }
             "/api/shuffle" => self.shuffle(),
@@ -1357,11 +1761,53 @@ impl Player {
     }
 }
 
+/// What the lists say of songs is the account's: whether they're saved, and pinned.
+fn forget_account() {
+    ytm::forget_library_toggles();
+    ytm::forget_speed_dial();
+}
+
+/// The song ids a page sent: `None` when there are none, too many, or something else among them.
+fn named(ids: &Value) -> Option<Vec<&str>> {
+    let ids = ids.as_array().filter(|ids| (1..=MAX_LIST).contains(&ids.len()))?;
+    ids.iter().map(Value::as_str).collect()
+}
+
+/// A file's cover, read from the SD card away from the player's loop.
+fn local_cover(request: Request, id: String) {
+    std::thread::spawn(move || match local_source::cover(&id) {
+        Some((bytes, mime)) => web_auth::send(request, 200, mime, bytes, "private, max-age=86400"),
+        None => web_auth::send(request, 404, "text/plain", b"No cover".to_vec(), "no-store"),
+    });
+}
+
 fn reply(request: Request, status: u16, body: &Value) {
     web_auth::send(request, status, "application/json", body.to_string().into_bytes(), "no-store");
 }
 
+/// systemd stops the player, or Ctrl+C.
+static END: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(unix)]
+extern "C" fn asked_to_end(_: libc::c_int) {
+    END.store(true, Ordering::Relaxed);
+}
+
 pub fn main() -> anyhow::Result<()> {
+    // As src/main.rs does for the desktop: two heaps rather than one per thread (up to 8 of them on
+    // the Pi), and big blocks and freed pages given back, or each keeps a few MB of its own.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: only changes allocator settings, while the process is single-threaded.
+        unsafe {
+            libc::mallopt(libc::M_ARENA_MAX, 2);
+            libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+        }
+        std::thread::spawn(|| loop {
+            std::thread::sleep(Duration::from_secs(60));
+            // SAFETY: takes no pointers; glibc locks each heap while it trims it.
+            unsafe { libc::malloc_trim(0) };
+        });
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,aeri_headless=info")).init();
 
     let dir = data_dir();
@@ -1374,6 +1820,7 @@ pub fn main() -> anyhow::Result<()> {
     i18n::init(None);
 
     local_source::start();
+    web_upload::clear(&dir);
     let port: u16 = std::env::var("AERI_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8766);
     let host = std::env::var("AERI_HOST").unwrap_or_else(|_| "0.0.0.0".to_owned());
     let mut auth = Auth::new(&dir, std::env::var("AERI_PASSWORD").unwrap_or_default())?;
@@ -1391,6 +1838,7 @@ pub fn main() -> anyhow::Result<()> {
     let (resp_tx, resp_rx) = crossbeam_channel::unbounded();
     let audio = audio::spawn(1.0, true, destination::Destination::Local(None), audio_tx, || {});
     let settings = Settings::load(&dir);
+    let sounds = web_sound::Sounds::load(&dir);
     let saved = web_api::load_state(&dir);
     // What the room and a transfer use to say something changed.
     let (wake_tx, wake_rx) = crossbeam_channel::bounded::<()>(1);
@@ -1406,7 +1854,8 @@ pub fn main() -> anyhow::Result<()> {
     let backend = Backend::new(dir.clone(), resp_tx, audio.clone(), wake)?;
     let covers = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
     let http = proxy::http();
-    let mut player = Player { backend, audio, queue: PlayQueue::new(), found: Vec::new(), known: HashMap::new(), art: HashMap::new(), waiting: Vec::new(), loads: 0, generation: 0, paused: false, loading: false, ended: false, reopened: false, from: Duration::ZERO, error: None, dir, settings, radio: None, asks: 0, segments: None, dirty: false, saved_at: Instant::now(), epoch: 0, scrobbled: None, downloading: None, transfer, jam: Default::default(), lyrics, playback, library, social, rest: None, devices, browser: Default::default(), lastfm_pending: Default::default() };
+    let (bodies, bodies_rx) = crossbeam_channel::unbounded();
+    let mut player = Player { backend, audio, queue: PlayQueue::new(), found: Vec::new(), found_by: Vec::new(), known: Known::default(), art: web_covers::Covers::load(&dir), waiting: Vec::new(), bodies, loads: 0, generation: 0, paused: false, loading: false, ended: false, reopened: false, from: Duration::ZERO, error: None, dir, settings, radio: None, asks: 0, segments: None, dirty: false, saved_at: Instant::now(), epoch: 0, scrobbled: None, downloading: None, transfer, jam: Default::default(), lyrics, playback, library, social, rest: None, releases: Vec::new(), sounds, uploads: Default::default(), devices, browser: Default::default(), lastfm_pending: Default::default() };
     player.apply_settings();
     player.playback_apply();
     player.devices_start();
@@ -1418,6 +1867,8 @@ pub fn main() -> anyhow::Result<()> {
             player.remember(track);
         }
         player.queue.items = saved.queue;
+        player.library.asked = saved.asked;
+        player.library.list = saved.list;
         if player.queue.jump(saved.at) || player.queue.jump(0) {
             (player.paused, player.ended) = (true, true);
             let seconds = player.queue.current().and_then(|t| t.duration).unwrap_or(0);
@@ -1425,6 +1876,14 @@ pub fn main() -> anyhow::Result<()> {
         }
     }
     player.playback_restore();
+    // The rest is written as it changes; the covers' addresses rarely, so once more at the end.
+    #[cfg(unix)]
+    // SAFETY: the handler only stores to an atomic.
+    unsafe {
+        let handler: extern "C" fn(libc::c_int) = asked_to_end;
+        libc::signal(libc::SIGTERM, handler as libc::sighandler_t);
+        libc::signal(libc::SIGINT, handler as libc::sighandler_t);
+    }
     log::info!("listening on http://{host}:{port}");
 
     loop {
@@ -1432,8 +1891,12 @@ pub fn main() -> anyhow::Result<()> {
             recv(request_rx) -> request => {
                 // The page, signing in, and turning away whoever hasn't: all before the player.
                 if let Some(request) = auth.gate(request?) {
-                    player.handle(request, &covers, &http);
+                    player.handle(request, None, &covers, &http);
                 }
+            }
+            recv(bodies_rx) -> read => {
+                let (request, body) = read?;
+                player.handle(request, Some(body), &covers, &http);
             }
             recv(audio_rx) -> event => player.audio_event(event?),
             recv(resp_rx) -> response => player.response(response?),
@@ -1444,6 +1907,8 @@ pub fn main() -> anyhow::Result<()> {
         player.jam_tick();
         player.remote_tick();
         player.ask_rating();
+        player.devices_tick();
+        player.sound_tick();
         player.playback_tick();
         player.library_tick();
         player.social_tick();
@@ -1451,6 +1916,12 @@ pub fn main() -> anyhow::Result<()> {
         player.scrobble();
         player.save();
         player.drop_old_requests();
+        if END.load(Ordering::Relaxed) {
+            player.saved_at = Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or(player.saved_at);
+            player.save();
+            player.art.save(&player.dir, true);
+            return Ok(());
+        }
     }
 }
 
@@ -1467,6 +1938,9 @@ fn speaker_running() -> bool {
 /// is written to its own config file. Started again, it moves to the new output.
 fn speaker_set(on: bool, output: &str) -> Result<(), String> {
     use std::process::{Command, Stdio};
+    // One change at a time: two would each end the other's Shairport.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let _ = Command::new("pkill").args(["-f", "shairport-sync -c"]).status();
     if !on {
         return Ok(());
@@ -1547,6 +2021,15 @@ impl Player {
         self.queue.at = at.min(items.len().saturating_sub(1));
         self.queue.items = items;
         if self.paused || self.queue.items.is_empty() {
+            // The file must not go on from here: Play opens the YouTube song in its place.
+            if gone || changed || from_source {
+                let at = if gone { Duration::ZERO } else { position };
+                self.stop_at(at);
+                if let Some(track) = self.queue.current() {
+                    crate::backend::force_codec(&track.id, true);
+                    self.playback.resume_at = Some(at);
+                }
+            }
             return;
         }
         let Some(id) = self.queue.current().map(|t| t.id.clone()) else { return };
@@ -1587,5 +2070,26 @@ impl Player {
             self.remember(&hit);
             YT_OF.lock().unwrap().insert(local, hit.id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_newest_songs_stay_known_and_the_oldest_go() {
+        let mut known = Known::default();
+        for i in 0..Known::HALF * 3 {
+            known.insert(Track { id: i.to_string(), ..Default::default() });
+            // One that keeps being listed.
+            if i % MAX_LIST == 0 {
+                known.insert(Track { id: "often".into(), ..Default::default() });
+            }
+        }
+        assert!(known.values().count() <= Known::HALF * 2);
+        let last = Known::HALF * 3 - 1;
+        assert!((last - MAX_LIST..=last).all(|i| known.get(&i.to_string()).is_some()));
+        assert!(known.get("0").is_none() && known.get("often").is_some());
     }
 }

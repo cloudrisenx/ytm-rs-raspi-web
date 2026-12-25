@@ -189,10 +189,10 @@ impl Player {
                 };
                 self.social_wait(Want::Credits(track.id.clone()), request, Req::Credits(track));
             }
-            "/api/extras" => reply(request, 200, &self.extras()),
+            "/api/extras" => self.extras_reply(request, false),
             // Preferences only: the cookie, tokens, proxy and password are never in these.
             "/api/export" => {
-                let file = json!({ "app": "aeri web settings", "version": 1, "settings": self.settings, "lyrics": self.lyrics_export(), "social": self.social.saved });
+                let file = json!({ "app": "aeri web settings", "version": 1, "settings": self.usual_settings(), "lyrics": self.lyrics_export(), "social": self.social.saved });
                 web_auth::send(request, 200, "application/json", file.to_string().into_bytes(), "no-store");
             }
             _ => return Some(request),
@@ -205,11 +205,11 @@ impl Player {
         match path {
             "/api/comments/post" | "/api/comments/reply" | "/api/comments/like" => self.comment_post(request, path, body),
             "/api/extras" => match self.extras_post(body) {
-                Ok(()) => reply(request, 200, &self.extras()),
+                Ok(()) => self.extras_reply(request, body["clear_cache"] == true),
                 Err(error) => reply(request, 400, &json!({ "error": error })),
             },
             "/api/import" => match self.import(body) {
-                Ok(()) => reply(request, 200, &self.extras()),
+                Ok(()) => self.extras_reply(request, false),
                 Err(error) => reply(request, 400, &json!({ "error": error })),
             },
             _ => return Some(request),
@@ -310,6 +310,11 @@ impl Player {
         });
     }
 
+    /// Shown once on every open page and on the Pi's own screen.
+    pub(super) fn tell(&mut self, notice: String) {
+        self.social.notice = (self.social.notice.0 + 1, notice);
+    }
+
     /// Runs after every event, at least twice a second.
     pub(super) fn social_tick(&mut self) {
         if !self.social.started {
@@ -319,7 +324,10 @@ impl Player {
         }
         for notice in self.transfer.take_notices() {
             log::info!("spotify sync: {notice}");
-            self.social.notice = (self.social.notice.0 + 1, notice);
+            self.tell(notice);
+        }
+        for notice in self.uploads.take_notices() {
+            self.tell(notice);
         }
         if self.social.waiting.iter().any(|(_, asked, _)| asked.elapsed() > Duration::from_secs(30)) {
             let (old, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.social.waiting).into_iter().partition(|(_, asked, _)| asked.elapsed() > Duration::from_secs(30));
@@ -335,8 +343,25 @@ impl Player {
         self.backend.set_audio_cache(if saved.audio_cache { audio_cache::cap_bytes(saved.audio_cache_gb) } else { 0 });
     }
 
+    /// `extras` with the size of the audio cache, emptied first when `clear`: away from the
+    /// player's loop, as that is hundreds of files on an SD card.
+    fn extras_reply(&self, request: Request, clear: bool) {
+        let (mut body, dir) = (self.extras(), audio_cache::dir(&self.dir));
+        std::thread::spawn(move || {
+            let mut used = 0;
+            for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                if clear && let Err(e) = std::fs::remove_file(file.path()) {
+                    log::warn!("clearing the audio cache: {e}");
+                } else if !clear {
+                    used += file.metadata().map_or(0, |m| m.len());
+                }
+            }
+            body["cache_used"] = json!(used);
+            reply(request, 200, &body);
+        });
+    }
+
     fn extras(&self) -> Value {
-        let used: u64 = std::fs::read_dir(audio_cache::dir(&self.dir)).into_iter().flatten().flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum();
         let saved_proxy = proxy::load(&self.dir);
         let (mode, address) = match &saved_proxy {
             proxy::Setting::System => ("system", None),
@@ -352,7 +377,6 @@ impl Player {
             .collect();
         let auto = Auto::ALL.iter().position(|a| *a == self.transfer.auto());
         let mut body = json!(self.social.saved);
-        body["cache_used"] = json!(used);
         body["cache_sizes"] = json!(audio_cache::CAPS_GB);
         body["proxy"] = json!({ "mode": mode, "address": address, "restart": saved_proxy != *proxy::active() });
         body["sync"] = json!({ "auto": auto, "links": links, "checking": self.transfer.checking() });
@@ -398,11 +422,6 @@ impl Player {
         if body["clear_cache"] == true {
             // A song still being written is turned away.
             audio_cache::bump_epoch(&self.dir);
-            for entry in std::fs::read_dir(audio_cache::dir(&self.dir)).into_iter().flatten().flatten() {
-                if let Err(e) = std::fs::remove_file(entry.path()) {
-                    log::warn!("clearing the audio cache: {e}");
-                }
-            }
         }
         if body["lyrics"].is_object() {
             self.lyrics_prefs_post(&body["lyrics"]);
@@ -429,7 +448,7 @@ impl Player {
         if file["app"] != "aeri web settings" || file["version"] != 1 {
             return Err("That isn't a settings file from this page.".to_owned());
         }
-        self.settings = self.settings.merged(&file["settings"]);
+        self.take_settings(self.usual_settings().merged(&file["settings"]));
         self.settings.save(&self.dir);
         self.apply_settings();
         self.ask_segments();

@@ -100,6 +100,7 @@ impl Room {
 impl Player {
     pub(crate) fn jam_open(&mut self, code: String, create: bool, name: &str) {
         self.jam_leave();
+        self.library.list = None;
         let name: String = name.trim().chars().take(40).collect();
         let name = if name.is_empty() { "Raspberry Pi".to_owned() } else { name };
         self.radio = None;
@@ -136,10 +137,10 @@ impl Player {
         self.reorder();
     }
 
-    /// Host: a song the host queued has its turn too.
-    pub(crate) fn host_added(&mut self, id: &str) {
+    /// Host: the songs the host queued have their turn too.
+    pub(crate) fn host_added(&mut self, ids: &[String]) {
         if self.jam.is_host() && !self.jam.you.is_empty() {
-            self.jam.added.insert(id.to_owned(), (self.jam.you.clone(), String::new()));
+            self.jam.added.extend(ids.iter().map(|id| (id.clone(), (self.jam.you.clone(), String::new()))));
             self.reorder();
         }
     }
@@ -274,7 +275,7 @@ impl Player {
                 self.seek(pos as f64 / 1000.0);
             }
             Cmd::Jump { index } => {
-                if self.queue.jump(self.jam.sent_from + index) {
+                if self.queue.jump(self.jam.sent_from.saturating_add(index)) {
                     self.start_anew();
                 }
             }
@@ -332,7 +333,8 @@ impl Player {
     }
 
     /// Nothing sounds; the current song shows at `position`.
-    fn stop_at(&mut self, position: Duration) {
+    pub(super) fn stop_at(&mut self, position: Duration) {
+        self.playback.resume_at = None;
         self.generation += 1;
         self.audio.status.wanted_gen.store(self.generation, Ordering::Relaxed);
         self.audio.send(AudioCmd::Stop);
@@ -344,7 +346,7 @@ impl Player {
     }
 
     /// Get playback to where the host is.
-    fn sync(&mut self) {
+    pub(super) fn sync(&mut self) {
         let Some((tick, at)) = self.jam.last.clone() else { return };
         if tick.vid.is_empty() {
             return;
@@ -353,6 +355,13 @@ impl Player {
         if self.queue.current().is_none_or(|t| t.id != tick.vid) {
             let Some(found) = self.queue.items.iter().position(|t| t.id == tick.vid) else { return };
             self.queue.jump(found);
+        }
+        // Nothing to hear it on: it joins in again once there is (`devices_tick`).
+        if self.devices.unplugged() {
+            if !self.paused {
+                self.stop_at(tick.position_at(at));
+            }
+            return;
         }
         // Playing: run its buffer ahead of the host, so it is heard in time with the host.
         let target = tick.position_at(at) + if tick.playing { self.audio.status.lyric_latency() } else { Duration::ZERO };
@@ -384,6 +393,8 @@ impl Player {
     pub(crate) fn guest_request(&mut self, path: &str, body: &Value) -> Result<(), &'static str> {
         let known = || body["id"].as_str().and_then(|id| self.known.get(id)).cloned().ok_or("Search for the song again.");
         let cmd = match path {
+            // It shows as paused here only: asking the host would pause the room.
+            "/api/resume" if self.devices.unplugged() => return Err(super::web_devices::UNPLUGGED),
             "/api/pause" if !self.paused => Cmd::Toggle,
             "/api/resume" if self.paused => Cmd::Toggle,
             "/api/pause" | "/api/resume" => return Ok(()),
@@ -391,12 +402,22 @@ impl Player {
             "/api/prev" => Cmd::Prev,
             "/api/seek" => Cmd::Seek { pos: (body["position"].as_f64().unwrap_or(0.0).max(0.0) * 1000.0) as u64 },
             "/api/play" => match body["index"].as_u64() {
+                Some(index) if self.moved_on(index, &body["is"]) => return Err(super::MOVED_ON),
                 Some(index) => Cmd::Jump { index: index as usize },
                 None => Cmd::Next { track: known()?, now: true },
             },
+            // A list, as one tapped in it: the song it starts from.
+            "/api/play_list" => {
+                let id = body["index"].as_u64().map_or(&Value::Null, |at| &body["ids"][at as usize]);
+                Cmd::Next { track: id.as_str().and_then(|id| self.known.get(id)).cloned().ok_or("Search for the song again.")?, now: true }
+            }
+            "/api/queue" if body.get("ids").is_some() => return Err(crate::tr!("jam-add-one")),
             "/api/queue" => Cmd::Add { track: known()? },
             _ => return Err("Only the host can do that."),
         };
+        if matches!(&cmd, Cmd::Add { track } | Cmd::Next { track, .. } if track.id.starts_with("local-")) {
+            return Err(super::NO_FILES);
+        }
         if cmd.is_control() && !self.jam.control {
             return Err("Only the host controls playback.");
         }

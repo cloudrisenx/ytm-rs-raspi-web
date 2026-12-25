@@ -1,7 +1,7 @@
 //! The web page's shapes (songs, items, lyrics) and what's kept between runs:
 //! web_settings.json and web_state.json in the data directory.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,7 @@ fn artists(track: &Track) -> String {
 }
 
 pub fn song(track: &Track) -> Value {
-    json!({
+    let mut row = json!({
         "id": track.id,
         "title": track.title,
         "artists": artists(track),
@@ -24,7 +24,20 @@ pub fn song(track: &Track) -> Value {
         "album": track.album.as_ref().map(|a| a.name.as_str()),
         "plays": track.plays,
         "explicit": track.explicit,
-    })
+    });
+    // Only a song that can be saved, signed in.
+    if let Some(saved) = crate::ytm::in_library(&track.id) {
+        row["saved"] = json!(saved);
+    }
+    if crate::ytm::upload_entity(&track.id).is_some() {
+        row["upload"] = json!(true);
+    }
+    // For Hide artist, when it isn't by one artist alone.
+    let ids: Vec<&str> = track.artists.iter().filter_map(|a| a.id.as_deref()).collect();
+    if ids.len() > 1 {
+        row["artist_ids"] = json!(ids);
+    }
+    row
 }
 
 pub fn song_item(track: &Track) -> Value {
@@ -41,7 +54,10 @@ pub fn card_item(card: &Card) -> Value {
         Target::Playlist(id) => ("playlist", id),
         Target::Artist(id) => ("artist", id),
     };
-    json!({ "kind": kind, "id": id, "title": card.title, "subtitle": card.subtitle })
+    // A song has its artists and album too, for its menu.
+    let mut item = if let Target::Song(track) = &card.target { song(track) } else { json!({}) };
+    (item["kind"], item["id"], item["title"], item["subtitle"]) = (json!(kind), json!(id), json!(card.title), json!(card.subtitle));
+    item
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -108,14 +124,20 @@ pub struct Saved {
     pub queue: Vec<Track>,
     pub at: usize,
     pub volume: f32,
+    /// Songs of a hidden artist played from their own page or album: they aren't skipped.
+    #[serde(default)]
+    pub asked: HashSet<String>,
+    /// The playlist the queue is, and its songs.
+    #[serde(default)]
+    pub list: Option<(String, HashSet<String>)>,
 }
 
 pub fn load_state(dir: &Path) -> Option<Saved> {
     read(&dir.join("web_state.json"))
 }
 
-pub fn save_state(dir: &Path, queue: &[Track], at: usize, volume: f32) {
-    write(&dir.join("web_state.json"), &json!({ "queue": queue, "at": at, "volume": volume }));
+pub fn save_state(dir: &Path, queue: &[Track], at: usize, volume: f32, asked: &HashSet<String>, list: Option<&(String, HashSet<String>)>) {
+    write(&dir.join("web_state.json"), &json!({ "queue": queue, "at": at, "volume": volume, "asked": asked, "list": list }));
 }
 
 pub(super) fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {

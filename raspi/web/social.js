@@ -160,7 +160,7 @@
       box.replaceChildren(...(sections.length ? sections.map(shelf) : [node("p", "hint", "Nothing related.")]));
       // The page a card opens is under this sheet.
       box.addEventListener("click", (event) => {
-        if (event.target.closest(".card")) $("menu").close();
+        if (event.target.closest(".card, .song")) $("menu").close();
       });
     });
   }
@@ -176,49 +176,106 @@
     });
   }
 
-  // The Queue page's list, borrowed by the Up next tab.
-  function returnQueue() {
-    $("v-queue").querySelector("h1").after($("queue"), $("queue-empty"));
+  // Up next beside the page, as the app's drawer; a phone has the Queue page instead.
+  let drawer = localStorage.getItem("drawer") === "1";
+  const inNow = () => $("now").open && wide.matches;
+
+  // There is one queue list: it goes to whichever place shows it.
+  function seatQueue() {
+    const seat = inNow() && tab === "queue" ? $("now-upnext") : phone.matches || !$("v-queue").hidden ? $("v-queue") : $("drawer");
+    if ($("queue-box").parentNode === seat) return;
+    // A still copy stays where the list was, for as long as that slides away.
+    if (drawer && !phone.matches) {
+      const copy = $("queue-box").cloneNode(true);
+      const place = $("queue-box").parentNode;
+      const { scrollTop } = $("queue");
+      copy.inert = true;
+      for (const el of [copy, ...copy.querySelectorAll("[id]")]) el.removeAttribute("id");
+      copy.querySelector(".songs").classList.add("settled");
+      place.append(copy);
+      copy.querySelector(".songs").scrollTop = scrollTop;
+      setTimeout(() => copy.remove(), 300);
+    }
+    seat.append($("queue-box"));
+    showCurrent();
   }
 
-  // The bar's Lyrics and Queue buttons stay lit while their panel is up.
-  function lit(name) {
-    $("bar-lyrics").setAttribute("aria-pressed", String(name === "lyrics"));
-    $("bar-queue").setAttribute("aria-pressed", String(name === "queue"));
+  // The bar's Lyrics and Queue buttons stay lit, with their dot, while their panel is up.
+  function lit() {
+    $("bar-lyrics").setAttribute("aria-pressed", String(inNow() && tab === "lyrics"));
+    $("bar-queue").setAttribute("aria-pressed", String(inNow() ? tab === "queue" : drawer && !phone.matches));
   }
+
+  // Under Now playing it stays as it was: that covers it.
+  function setDrawer(on) {
+    drawer = on;
+    localStorage.setItem("drawer", on ? "1" : "0");
+    placeDrawer();
+  }
+  function placeDrawer() {
+    seatQueue();
+    document.body.classList.toggle("drawer", drawer && !phone.matches);
+    $("drawer").inert = !drawer || phone.matches || inNow();
+    lit();
+  }
+  phone.addEventListener("change", placeDrawer);
+  $("queue-close").addEventListener("click", () => {
+    setDrawer(false);
+    $("bar-queue").focus();
+  });
+
+  // The cover glides between its column and the middle, where it stands alone (src/ui/nowplaying.rs).
+  function alone(on) {
+    if ($("now").classList.contains("alone") === on) return;
+    const parts = [...$("now").querySelectorAll(":scope > :is(#cover-play, .words.big, .actions, .volume)")].filter((el) => el.checkVisibility());
+    const from = parts.map((el) => el.getBoundingClientRect());
+    $("now").classList.toggle("alone", on);
+    if (still()) return;
+    parts.forEach((el, i) => {
+      const to = el.getBoundingClientRect();
+      const by = from[i].width / to.width;
+      el.animate([{ transformOrigin: "0 0", transform: "translate(" + (from[i].left - to.left) + "px, " + (from[i].top - to.top) + "px) scale(" + (el.id === "cover-play" ? by : 1) + ")" }, { transformOrigin: "0 0", transform: "none" }], { duration: 293, easing: "cubic-bezier(.45, 0, .55, 1)" });
+    });
+  }
+
+  // Without lyrics there is nothing to put beside the cover.
+  function seatCover() {
+    if (wide.matches && $("now").checkVisibility()) alone(tab === "art" || (tab === "lyrics" && $("lyrics").classList.contains("none")));
+  }
+  new MutationObserver(seatCover).observe($("lyrics"), { attributeFilter: ["class"] });
 
   function showTab(name) {
     tab = name === "lyrics" && settings.lyrics === false ? "queue" : name;
-    if (wide.matches) lit(tab);
+    if (wide.matches) lit();
     for (const chip of $("now-tabs").children) chip.setAttribute("aria-pressed", String(chip.dataset.tab === tab));
     $("now-tabs").querySelector('[data-tab="lyrics"]').hidden = settings.lyrics === false;
     say("");
     showLyrics(tab === "lyrics");
+    seatCover();
     $("now-upnext").hidden = tab !== "queue";
-    $("now-pane").hidden = tab === "queue" || tab === "lyrics";
+    $("now-pane").hidden = ["queue", "lyrics", "art"].includes(tab);
     $("now-pane").replaceChildren();
     $("now-pane").scrollTop = 0;
-    if (tab === "queue") {
-      $("now-upnext").append($("queue"), $("queue-empty"));
-      $("queue").querySelector(".current")?.scrollIntoView({ block: "nearest" });
-    } else returnQueue();
+    seatQueue();
     ({ comments, related, credits: info })[tab]?.();
   }
 
-  // `name` is the tab a bar button asks for; pressing it again closes. Phones keep the modal.
+  // The panel of `name`, or with it up already the cover alone.
+  function flip(name) {
+    const next = name === tab ? "art" : name;
+    if (name === "queue") setDrawer(next === "queue");
+    showTab(next);
+  }
+
+  // `name` is the tab a bar button asks for. Phones keep the modal.
   function openNow(name) {
+    if (!state?.track) return; // the bar stays when nothing plays
     if (!wide.matches) return $("now").showModal();
-    if ($("now").open) {
-      if (!name || name === tab) return $("now").close();
-      return showTab(name);
-    }
-    // The page's scrollbar goes while the panel is up: the page, its header and the bar take its
-    // lane as padding (.now-up), so nothing behind shifts and no bare strip is left beside them.
-    document.documentElement.style.setProperty("--lane", innerWidth - document.documentElement.clientWidth + "px");
+    if ($("now").open) return name ? flip(name) : $("now").close();
     $("now").show();
     // After the slide's first frame: moving the list and freezing the page inside it made that frame late.
     requestAnimationFrame(() => {
-      for (const el of document.querySelectorAll("main, .side")) el.inert = true;
+      for (const el of document.querySelectorAll("main, .side, #drawer")) el.inert = true;
       // Opened without asking for a panel: always Up next, not whatever was last.
       showTab(name || "queue");
     });
@@ -234,32 +291,30 @@
     if (!wide.matches && settings.lyrics !== false) showLyrics(true);
   });
   $("bar-queue").addEventListener("click", () => {
-    if (wide.matches) return openNow("queue");
+    if (inNow()) return flip("queue");
+    if (!phone.matches) return setDrawer(!drawer);
     if (!$("v-queue").hidden) return history.back();
     select("queue");
     remember();
   });
-  for (const chip of $("now-tabs").children) chip.addEventListener("click", () => showTab(chip.dataset.tab));
-  // The page takes the scrollbar's lane (.now-up) exactly while the panel is open: this runs in the
-  // same task as open() and close(), where the "close" event came late and left the page too narrow.
+  for (const chip of $("now-tabs").children) chip.addEventListener("click", () => flip(chip.dataset.tab));
   let lockTimer = 0;
   new MutationObserver(() => {
-    // The page keeps no scrollbar until the panel has slid all the way down (.26 s), so the lane
-    // never shows beside a panel that is still covering the page.
+    // The page stays put until the panel has slid all the way down (.27 s).
     const root = document.documentElement;
     clearTimeout(lockTimer);
-    if ($("now").open) {
-      root.classList.add("now-lock");
-      root.classList.toggle("now-up", wide.matches);
-    } else lockTimer = setTimeout(() => root.classList.remove("now-lock", "now-up"), 260);
+    if ($("now").open) root.classList.add("now-lock");
+    else lockTimer = setTimeout(() => root.classList.remove("now-lock"), 300);
     $("bar-expand").setAttribute("aria-expanded", String($("now").open));
   }).observe($("now"), { attributes: true, attributeFilter: ["open"] });
   $("now").addEventListener("close", () => {
     if ($("now").open) return;
     for (const el of document.querySelectorAll("main, .side")) el.inert = false;
     // The list leaves the panel only after the panel is down: moved at once, the panel slid away emptied.
-    setTimeout(() => $("now").open || returnQueue(), 400);
-    lit("");
+    // With the drawer there it is needed at once.
+    if (drawer) placeDrawer();
+    else setTimeout(() => $("now").open || placeDrawer(), 400);
+    lit();
   });
   // Only a modal dialog closes on Escape by itself.
   addEventListener("keydown", (event) => {
@@ -320,12 +375,9 @@
     scale = words.scale;
     apply();
 
-    const sources = node("details", "");
-    sources.open = Boolean($("x-lyrics").querySelector("details")?.open);
-    sources.append(node("summary", "", "Lyrics sources"));
     const order = words.order.map(({ key, on }) => ({ key, on }));
-    words.order.forEach((source, i) => {
-      const line = toggle(source.name, source.key, source.on, (on) => {
+    const sources = words.order.map((source, i) => {
+      const line = toggle(source.name, source.sync, source.on, (on) => {
         order[i].on = on;
         save({ lyrics: { order } });
       });
@@ -339,7 +391,7 @@
       const row = node("div", "switch");
       line.style.flex = "1";
       row.append(line, up);
-      sources.append(row);
+      return row;
     });
 
     const address = node("input", "");
@@ -400,14 +452,14 @@
     );
     const fill = (id, ...rows) => $(id).replaceChildren(...rows);
     fill("x-ratings",
-      toggle("Dislike skips to the next song", "After YouTube Music confirms the dislike", data.skip_disliked, (on) => save({ skip_disliked: on })),
+      toggle("Dislike skips to the next track", "Advance after YouTube Music confirms the dislike.", data.skip_disliked, (on) => save({ skip_disliked: on })),
       toggle("Hide the Dislike button", "In the player and Now playing", data.hide_dislike, (on) => save({ hide_dislike: on })),
     );
     fill("x-lyrics",
       pick("Text size", [0.6, 0.8, 1, 1.2, 1.4, 1.6, 1.8].map(percent), words.scale, (v) => save({ lyrics: { scale: Number(v) } })),
       pick("Timing for all songs", seconds.sort((a, b) => a - b).map((s) => [s, (s > 0 ? "Later by " + s : s < 0 ? "Earlier by " + -s : "0") + " s"]), words.offset, (v) => save({ lyrics: { offset: Number(v) } })),
-      sources,
     );
+    fill("x-sources", node("p", "hint", "Tried in this order. Switch one off to skip it; Now playing picks a different one for a single song."), ...sources);
     fill("x-sync",
       toggle("Keep new transfers in sync", "New songs on Spotify are added here too", data.sync_new, (on) => save({ sync_new: on })),
       pick("Check synced playlists", [[0, "Never on their own"], [1, "When the player starts"], [2, "Every 6 hours"]], sync.auto, (v) => save({ sync: { auto: Number(v) } })),
@@ -431,8 +483,12 @@
   const appSelect = select;
   select = (name) => {
     appSelect(name);
+    seatQueue();
     if (name === "settings") load();
   };
+
+  // As it was left.
+  placeDrawer();
 
   const appShow = show;
   show = (next) => {

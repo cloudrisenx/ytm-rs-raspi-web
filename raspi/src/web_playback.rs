@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -11,9 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tiny_http::{Method, Request};
 
-use super::play_queue::Repeat;
 use super::web_api::{read, write};
 use super::{Player, reply};
+use crate::audio::tempo::Speed;
 use crate::audio::{AudioCmd, CrossfadeStyle};
 use crate::backend::{Req, Resp};
 use crate::model::Track;
@@ -107,6 +108,8 @@ struct Staged {
     /// Asked for as the song version of a music video.
     want_song: bool,
     song: Option<Track>,
+    /// Its own, which may change until it plays.
+    speed: Arc<Speed>,
 }
 
 #[derive(Default)]
@@ -211,6 +214,11 @@ impl Player {
         self.playback.saved.play_songs && track.music_video && !self.jammed()
     }
 
+    /// The version that plays in the listed song's place.
+    pub(super) fn song_version_id(&self) -> Option<String> {
+        self.playback.playing_as.as_ref().filter(|(generation, ..)| *generation == self.generation).map(|(_, _, song)| song.id.clone())
+    }
+
     /// The playing audio is a song version: segments marked on its video don't apply.
     pub(super) fn playback_song_version(&self) -> bool {
         self.playback.playing_as.as_ref().is_some_and(|(generation, ..)| *generation == self.generation)
@@ -225,7 +233,7 @@ impl Player {
 
     /// Close to the end with crossfade on: the next song starts into this one.
     pub(super) fn playback_ending(&mut self, generation: u64) {
-        let more = self.queue.repeat != Repeat::Off || self.queue.at + 1 < self.queue.items.len();
+        let more = self.gapless_next().is_some();
         if generation != self.generation || self.jam.guest() || matches!(self.playback.sleep, Some(Sleep::SongEnd)) || !more {
             return;
         }
@@ -237,10 +245,7 @@ impl Player {
 
     /// The song gapless playback goes on with.
     fn gapless_next(&self) -> Option<&Track> {
-        match self.queue.repeat {
-            Repeat::One => self.queue.current(),
-            repeat => self.queue.items.get(self.queue.at + 1).or_else(|| self.queue.items.first().filter(|_| repeat == Repeat::All)),
-        }
+        if self.repeats_one() { self.queue.current() } else { self.queue.following(|t| self.skips(t)).map(|at| &self.queue.items[at]) }
     }
 
     pub(super) fn playback_prepare_next(&mut self, after: u64) {
@@ -252,10 +257,12 @@ impl Player {
         let want_song = self.wants_song(&track);
         let generation = self.next_generation();
         self.audio.status.staged_gen.store(generation, Ordering::Release);
-        self.playback.staged = Some(Staged { after, generation, id: track.id.clone(), want_song, song: None });
+        let speed = Arc::<Speed>::default();
+        self.sound_ahead(std::slice::from_ref(&track.id), &speed);
+        self.playback.staged = Some(Staged { after, generation, id: track.id.clone(), want_song, song: None, speed: speed.clone() });
         let fallback_duration_ms = track.duration.map_or(0, |d| u64::from(d) * 1000);
         let ask = self.asked(&track);
-        self.backend.request(Req::StageNext { video_id: track.id.clone(), after, generation, song_of: want_song.then_some(track), fallback_duration_ms, ask, speed: self.audio.status.speed_arc() });
+        self.backend.request(Req::StageNext { video_id: track.id.clone(), after, generation, song_of: want_song.then_some(track), fallback_duration_ms, ask, speed });
     }
 
     fn clear_staged(&mut self) {
@@ -269,7 +276,10 @@ impl Player {
     fn sync_staged(&mut self) {
         let Some(staged) = &self.playback.staged else { return };
         let fits = staged.after == self.generation && !self.jam.guest() && self.gapless_next().is_some_and(|t| t.id == staged.id && self.wants_song(t) == staged.want_song);
-        if !fits {
+        if fits {
+            let ids: Vec<String> = [&staged.id].into_iter().chain(staged.song.as_ref().map(|s| &s.id)).cloned().collect();
+            self.sound_ahead(&ids, &staged.speed);
+        } else {
             self.clear_staged();
         }
     }
@@ -279,7 +289,7 @@ impl Player {
         self.sync_staged();
         self.dirty = true;
         let staged = self.playback.staged.take().filter(|s| s.generation == generation);
-        let Some(staged) = staged.filter(|_| self.queue.repeat == Repeat::One || self.queue.next()) else {
+        let Some(staged) = staged.filter(|_| self.repeats_one() || self.queue_next()) else {
             // The engine switched just as the queue changed: start what comes next instead.
             if self.audio.status.wanted_gen.load(Ordering::Relaxed) == generation {
                 self.advance();
@@ -294,6 +304,7 @@ impl Player {
         }
         let video_id = staged.song.as_ref().map_or(staged.id.as_str(), |s| s.id.as_str()).to_owned();
         self.playback.playing_as = staged.song.map(|song| (generation, staged.id, song));
+        self.sound_start(staged.speed, false);
         self.backend.request(Req::GaplessStarted { video_id, generation });
         self.ask_segments();
     }
@@ -305,8 +316,8 @@ impl Player {
             return false;
         }
         self.set_sleep(None);
-        if self.queue.repeat != Repeat::One {
-            self.queue.next();
+        if !self.repeats_one() {
+            self.queue_next();
         }
         (self.paused, self.loading, self.ended, self.from) = (true, false, true, Duration::ZERO);
         let seconds = self.queue.current().and_then(|t| t.duration).unwrap_or(0);
@@ -331,6 +342,8 @@ impl Player {
     /// with that setting on an album, only what wasn't heard.
     pub(super) fn playback_shuffle(&mut self) {
         let Some(current) = self.queue.current().cloned() else { return };
+        // No longer in the order Resume goes by.
+        self.library.list = None;
         let queue = &mut self.queue;
         queue.items.retain(|t| t.id == current.id || !self.playback.mixed.contains(&t.id));
         self.playback.mixed.clear();
@@ -401,6 +414,7 @@ impl Player {
         }
         self.queue.items = q.tracks;
         self.queue.at = q.index;
+        self.note_asked(&[]);
         (self.paused, self.ended, self.from, self.radio) = (true, true, Duration::ZERO, None);
         self.playback.resume_at = None;
         self.playback.playing_as = None;
@@ -475,7 +489,7 @@ impl Player {
     pub(super) fn playback_resp(&mut self, response: Resp) -> Option<Resp> {
         match response {
             Resp::Radio { seed, tracks, smart: true, .. } => {
-                if self.playback.saved.smart_shuffle && seed == self.playback.smart_seed {
+                if self.playback.saved.smart_shuffle && seed == self.playback.smart_seed && !self.jam.guest() {
                     self.mix_in(tracks);
                     self.dirty = true;
                 }
@@ -527,7 +541,7 @@ impl Player {
             self.playback.point.listened_at = unix_secs();
             self.playback.played.insert(id.clone());
             // Fetched ahead, so Next and a crossfade don't wait for YouTube.
-            let next = self.queue.items.get(self.queue.at + 1).filter(|t| t.id != self.playback.prefetched && self.playback.staged.is_none()).cloned();
+            let next = self.queue.following(|t| self.skips(t)).map(|at| &self.queue.items[at]).filter(|t| t.id != self.playback.prefetched && self.playback.staged.is_none()).cloned();
             if let Some(next) = next {
                 self.playback.prefetched = next.id.clone();
                 let song_of = self.wants_song(&next).then(|| next.clone());
@@ -537,7 +551,7 @@ impl Player {
         }
         // shortcut: written every 10 s at most (SD card); a power cut loses that much.
         if !self.loading && self.playback.point_saved.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
-            let ms = self.audio.status.position().as_millis() as u64;
+            let ms = self.playback.resume_at.unwrap_or_else(|| self.audio.status.position()).as_millis() as u64;
             if id != self.playback.point.id || ms != self.playback.point.ms {
                 (self.playback.point.id, self.playback.point.ms) = (id, ms);
                 self.playback.point_saved = Some(Instant::now());

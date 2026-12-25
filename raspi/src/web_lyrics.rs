@@ -11,7 +11,7 @@ use tiny_http::Request;
 use super::web_api::{read, write};
 use super::{Player, Waiting, reply};
 use crate::backend::Req;
-use crate::lyrics::{self, Line, Lyrics, LyricsSet, Provider, Sync};
+use crate::lyrics::{self, Line, Lyrics, LyricsSet, Provider, Sync, SyncKind};
 use crate::translate::Extras;
 
 /// The furthest a song's lyrics are shifted, in seconds.
@@ -97,6 +97,16 @@ fn shipped<'a>(line: &'a Line, target: &str) -> Option<&'a str> {
     line.translations.iter().find(|(language, _)| base(language) == base(target)).map(|(_, text)| text.as_str())
 }
 
+/// As sync_label in src/ui/nowplaying.rs: several sources share a name.
+fn synced(source: Provider) -> &'static str {
+    match source.sync() {
+        SyncKind::Syllable => crate::tr!("player-sync-syllable"),
+        SyncKind::Word => crate::tr!("player-sync-word"),
+        SyncKind::Line => crate::tr!("player-sync-line"),
+        SyncKind::Unsynced => crate::tr!("player-sync-none"),
+    }
+}
+
 impl Player {
     pub(super) fn lyrics_scale(&self) -> f64 {
         self.lyrics.prefs.scale.clamp(0.6, 1.8)
@@ -104,7 +114,7 @@ impl Player {
 
     /// The source order, global offset and text size, for Settings.
     pub(super) fn lyrics_prefs(&self) -> Value {
-        let order: Vec<Value> = self.lyrics.order().into_iter().map(|(p, on)| json!({ "key": p.key(), "name": p.name(), "on": on })).collect();
+        let order: Vec<Value> = self.lyrics.order().into_iter().map(|(p, on)| json!({ "key": p.key(), "name": p.name(), "on": on, "sync": synced(p) })).collect();
         json!({ "order": order, "offset": self.lyrics.prefs.offset, "scale": self.lyrics_scale() })
     }
 

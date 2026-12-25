@@ -1,7 +1,6 @@
 // Library features. Loaded after app.js, whose functions and globals it shares.
 (() => {
   let lib = {};
-  let libTab = "playlists";
   let tabLoads = 0;
 
   const el = (html) => {
@@ -10,62 +9,144 @@
     return box.firstElementChild;
   };
 
-  // Library tabs. Liked and Songs are playlists, so they open as one.
+  // Library tabs, swapped in place. Those of songs: where they come from, and the name of their own order.
+  const songTabs = {
+    songs: ["playlist?id=FEmusic_liked_videos", "Recently added"],
+    liked: ["playlist?id=LM", "Recently liked"],
+    history: ["history", "Recently played"],
+    uploads: ["shelf?tab=uploads", "Recently added"],
+    downloads: ["downloads", "Newest first"],
+  };
   const tabs = el('<div class="chips" role="group" aria-label="Library"></div>');
   const shelfList = el('<ul class="songs" hidden></ul>');
-  for (const [name, label] of [["playlists", "Playlists"], ["songs", "Songs"], ["liked", "Liked"], ["albums", "Albums"], ["artists", "Artists"], ["podcasts", "Podcasts"], ["uploads", "Uploads"]]) {
+  for (const [name, label] of [["playlists", "Playlists"], ["songs", "Songs"], ["liked", "Liked songs"], ["albums", "Albums"], ["artists", "Artists"], ["podcasts", "Podcasts"], ["history", "History"], ["uploads", "Uploads"], ["downloads", "Downloads"]]) {
     const chip = action(label, () => {
-      if (name === "songs") return open("playlist", "FEmusic_liked_videos", "Songs");
-      if (name === "liked") return open("playlist", "LM", "Liked Music");
       libTab = name;
-      tab_();
+      // No place of its own to go Back to, as in the app.
+      history.replaceState({ ...history.state, lib: name }, "");
+      library();
     });
+    chip.querySelector("svg")?.remove();
     chip.dataset.lib = name;
     tabs.append(chip);
   }
-  $("playlists-box").prepend(tabs);
+  const head = el('<div class="actions lib-head"></div>');
+  const uploads = node("button", "chip primary", "Upload music");
+  uploads.type = "button";
+  uploads.prepend(icon(MENU_ICONS["Upload music"]));
+  const pickUploads = el('<input type="file" accept=".mp3,.m4a,.flac,.ogg,.wma,audio/*" multiple hidden aria-label="Upload music">');
+  uploads.addEventListener("click", () => pickUploads.click());
+  pickUploads.addEventListener("change", () => {
+    addLocal(pickUploads.files, true);
+    pickUploads.value = "";
+  });
+  const uploadNote = node("p", "lib-note", "Or drop audio files anywhere on the window. MP3, M4A, FLAC, OGG and WMA.");
+  const note = node("p", "lib-note", "Songs saved on this Pi. They play from their files, so they work offline and without signing in.");
+  $("signin").before(tabs);
   $("playlists-box").append(shelfList);
+  $("playlists").before(head, pickUploads, uploadNote, note);
+  // Under the title with a phone's other round buttons, else at the head of the playlists.
+  const make = $("new-playlist");
+  const makeSeat = make.parentNode;
+  make.prepend(icon(MENU_ICONS["New playlist"]));
+  // Cards come most recent first; the other orders are by name.
+  function sortCards(list) {
+    const cards = [...list.children].filter((item) => item.querySelector(".card"));
+    cards.forEach((item, i) => (item.at ??= i));
+    const name = (item) => (item.words ??= fold(item.querySelector(".name").textContent));
+    const sort = sorts()[libTab];
+    const way = sort === "za" ? -1 : 1;
+    cards.sort((a, b) => (sort && name(a) !== name(b) ? (name(a) < name(b) ? -way : way) : a.at - b.at));
+    if (cards.some((item, i) => item !== list.children[i])) {
+      list.classList.add("settled");
+      list.append(...cards);
+    }
+  }
+  const cardSort = (list) => {
+    const box = node("div", "list-tools");
+    box.append(sortButton(libTab, [["", "Recent"], ["title", "A–Z"], ["za", "Z–A"]], () => sortCards(list)));
+    return box;
+  };
 
   async function tab_() {
     const mine = ++tabLoads;
-    for (const chip of tabs.children) chip.setAttribute("aria-pressed", String(chip.dataset.lib === libTab));
-    $("playlists").hidden = libTab !== "playlists";
-    shelfList.hidden = libTab === "playlists";
-    shelfList.replaceChildren();
-    if (libTab === "playlists") return;
+    const alive = () => mine === tabLoads && !$("v-library").hidden;
+    const [path, own] = songTabs[libTab] || ["shelf?tab=" + libTab];
     say("");
+    // Songs in rows; albums, artists and shows as cards.
+    shelfList.className = own ? "songs" : "cards wrap";
     shelfList.replaceChildren(...skeletons());
     try {
-      const data = await api("shelf?tab=" + libTab);
+      const data = await api(path);
       if (mine !== tabLoads) return;
-      const rows = data.tracks ? songRows(data.tracks) : itemRows(data.items);
-      say(rows.length ? "" : "Nothing here yet.", 0);
-      shelfList.replaceChildren(...rows);
+      shelfList.className = own ? "songs" : "cards wrap";
+      if (own && data.tracks.length) {
+        const tools = (data.tools = songTools(shelfList, data, { key: "library-" + libTab, own, newest: true }));
+        const buttons = playButtons(data.tracks, tools);
+        // Play, Shuffle; History has only Shuffle.
+        head.replaceChildren(...(libTab === "history" ? buttons.slice(1, 2) : libTab === "uploads" && state.uploads ? [uploads, buttons[1], tools.select] : [...buttons.slice(0, 2), tools.select]), tools.box);
+        shelfList.replaceChildren(...songRows(data.tracks, undefined, tools.start));
+        tools.draw();
+        if (data.more) {
+          data.first = data.tracks.length;
+          rest(data, shelfList, alive);
+        }
+      } else {
+        const cards = own ? [] : data.items.map(cardItem);
+        shelfList.replaceChildren(...(cards.length ? cards : [node("li", "hint empty", libTab === "downloads" ? "No downloads yet. Download a song from its \u22ee menu, or a whole album or playlist from its page." : libTab === "uploads" ? "No uploads yet" : "Nothing here yet.")]));
+        if (cards.length) {
+          head.replaceChildren(cardSort(shelfList));
+          sortCards(shelfList);
+        }
+      }
     } catch (error) {
       if (mine !== tabLoads) return;
-      shelfList.replaceChildren();
-      say(error.message, 8000);
+      const item = node("li", "");
+      item.append(failed(error, library));
+      shelfList.replaceChildren(item);
     }
   }
 
   const coreLibrary = library;
   library = async function () {
+    tabLoads++;
+    stopPicking();
+    for (const chip of tabs.children) chip.setAttribute("aria-pressed", String(chip.dataset.lib === libTab));
+    const playlists = libTab === "playlists";
+    // Downloads are on the Pi; the rest is the account's.
+    asks();
+    if (!signedIn && libTab !== "downloads") return face("signin");
+    face("playlists-box");
+    $("playlists").hidden = !playlists;
+    shelfList.hidden = playlists;
+    note.hidden = libTab !== "downloads";
+    const mayUpload = libTab === "uploads" && state?.uploads;
+    uploadNote.hidden = !mayUpload || phone.matches;
+    shelfList.replaceChildren();
+    head.replaceChildren(...(mayUpload ? [uploads] : []));
+    placeMake();
+    if (!playlists) return tab_();
+    const mine = tabLoads;
     await coreLibrary();
-    if (signedIn && libTab !== "playlists") tab_();
+    if (mine !== tabLoads) return;
+    head.append(cardSort($("playlists")));
+    sortCards($("playlists"));
   };
-
-  // All new releases, from Explore.
-  const showAll = action("Show all new releases", () => open("newreleases", "", "New albums and singles"));
-  $("v-explore").insertBefore(showAll, $("explore"));
+  function placeMake() {
+    make.hidden = libTab !== "playlists";
+    if (phone.matches) makeSeat.append(make);
+    else if (libTab === "playlists") head.prepend(make);
+  }
+  phone.addEventListener("change", () => $("v-library").hidden || library());
 
   // A page's extra buttons, and a playlist's suggested songs.
   async function pinButton(kind, id, add) {
     const { pinned } = await api("speeddial?kind=" + kind + "&id=" + encodeURIComponent(id));
     if (pinned === null) return;
-    add(pinned ? "Unpin from Speed dial" : "Pin to Speed dial", async () => {
+    add(pinned ? "Unpin from Listen again" : "Pin to Listen again", async () => {
       say("Saving…");
       if (await send2("speeddial", { kind, id, pin: !pinned })) {
-        say(pinned ? "Unpinned" : "Pinned");
+        say(pinned ? "Unpinned from Listen again" : "Pinned to Listen again");
         $("home").replaceChildren();
         return true;
       }
@@ -87,7 +168,7 @@
     const on = liked ? lib.download_liked : lib.kept?.includes(id);
     const button = action("Keep downloaded", async () => {
       await change(liked ? { download_liked: !on } : { keep: id, on: !on });
-      button.replaceWith(keepButton(id));
+      button.replaceWith(inMenu(keepButton(id)));
     });
     button.setAttribute("aria-pressed", String(Boolean(on)));
     return button;
@@ -99,7 +180,7 @@
     const list = node("ul", "songs");
     list.append(...songRows(data.tracks, (song) => [["Add to this playlist", async () => {
       say("Saving…");
-      if (await send("add_to_playlist", { playlist: id, id: song.id })) page();
+      if (await send("add_to_playlist", { playlist: id, id: song.id }) && load === loads) page();
     }]]));
     const head = node("div", "shelf-head");
     head.append(node("h2", "", "Suggested songs"));
@@ -114,30 +195,25 @@
 
   const corePage = page;
   page = async function () {
-    const { kind, id } = pages[pages.length - 1];
+    const { kind, id } = pages.at(-1) || {};
     const done = corePage();
     const load = loads;
     await done;
     if (load !== loads) return;
     const actions = $("page-actions");
     if (kind === "newreleases") {
-      for (const list of $("page").querySelectorAll(".cards")) list.style.flexWrap = "wrap";
+      for (const list of $("page").querySelectorAll(".cards")) list.classList.add("wrap");
     }
     if (kind !== "playlist" && kind !== "album" && kind !== "artist") return;
-    // These two are the library itself.
     const own = id === "LM" || id === "FEmusic_liked_videos";
-    if (own) {
-      for (const button of [...actions.children]) {
-        if (button.textContent.endsWith("library")) button.remove();
-      }
-    }
     try {
-      if (kind === "playlist" && signedIn && id !== "FEmusic_liked_videos") actions.append(keepButton(id));
+      if (kind === "playlist" && signedIn && id !== "FEmusic_liked_videos") actions.append(inMenu(keepButton(id)));
       if (!own) {
         await pinButton(kind, id, (label, run) => {
-          if (load === loads) actions.append(action(label, async () => { if (await run()) page(); }));
+          if (load === loads) actions.append(inMenu(action(label, async () => { if ((await run()) && load === loads) page(); })));
         });
       }
+      if (load === loads) tuck();
       if (kind === "playlist" && !own && load === loads) {
         const box = node("div", "shelf");
         $("page").append(box);
@@ -148,7 +224,7 @@
     }
   };
 
-  // Pin to Speed dial in a song's menu, when YouTube Music offers it.
+  // Pin to Listen again in a song's menu, when YouTube Music offers it.
   const coreSongMenu = songMenu;
   songMenu = function (song, ...rest) {
     coreSongMenu(song, ...rest);
@@ -162,7 +238,7 @@
         $("menu").close();
         run();
       });
-      $("menu-items").insertBefore(button, $("menu-items").querySelector("[data-go]"));
+      $("menu-items").insertBefore(button, $("menu-items").querySelector(":scope > [data-copy], :scope > [data-part='Go to']"));
       place(); // it grew: keep it inside the window
     }).catch(() => {});
   };
@@ -182,7 +258,7 @@
     tabs.querySelector('[data-lib="podcasts"]').hidden = !lib.podcasts;
     if (!lib.podcasts && libTab === "podcasts") {
       libTab = "playlists";
-      tab_();
+      if (!$("v-library").hidden) library();
     }
   }
 
