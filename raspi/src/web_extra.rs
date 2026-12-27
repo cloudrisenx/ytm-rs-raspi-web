@@ -2,6 +2,7 @@
 //! a song's likes, upload date and waveform, Not interested and DNS-over-HTTPS.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use serde_json::{Value, json};
 use tiny_http::{Method, Request};
@@ -14,6 +15,8 @@ use crate::model::{RadioChip, Target};
 
 /// The most bars a waveform is drawn with.
 const BARS: usize = 120;
+/// The most songs whose bars are kept.
+const KEPT: usize = 50;
 
 #[derive(Default)]
 pub struct State {
@@ -27,6 +30,8 @@ pub struct State {
     pub added: HashSet<String>,
     /// Each Home card's "Not interested" token, by its target.
     pub tokens: HashMap<String, String>,
+    /// The bars of the songs measured last: a Pi 2 takes long over one.
+    waves: Vec<(String, Vec<f32>)>,
 }
 
 impl Player {
@@ -101,7 +106,17 @@ impl Player {
                 }
             }
             ("/api/wave", true) => match self.queue.current().map(|t| t.id.clone()) {
-                Some(id) => self.wait(Waiting::Wave(id.clone()), request, Req::Waveform { video_id: id }),
+                Some(id) => {
+                    let want = Waiting::Wave(id.clone());
+                    if let Some((_, bars)) = self.extra.waves.iter().find(|(kept, _)| *kept == id) {
+                        reply(request, 200, &json!({ "bars": bars }));
+                    } else if self.waiting.iter().any(|(w, ..)| *w == want) {
+                        // Being measured: every screen asking gets that one answer.
+                        self.waiting.push((want, Instant::now(), request));
+                    } else {
+                        self.wait(want, request, Req::Waveform { video_id: id });
+                    }
+                }
                 None => reply(request, 200, &json!({ "bars": [] })),
             },
             ("/api/not_interested", false) => {
@@ -181,6 +196,12 @@ impl Player {
             Resp::UploadDate { video_id, day } => self.answer(&Waiting::Uploaded(video_id), 200, &json!({ "day": day })),
             Resp::Waveform { video_id, wave } => {
                 let bars = wave.ok().flatten().map(|w| w.bars(BARS)).unwrap_or_default();
+                if !bars.is_empty() {
+                    if self.extra.waves.len() >= KEPT {
+                        self.extra.waves.remove(0);
+                    }
+                    self.extra.waves.push((video_id.clone(), bars.clone()));
+                }
                 self.answer(&Waiting::Wave(video_id), 200, &json!({ "bars": bars }));
             }
             Resp::NotInterested { target, ok } => {

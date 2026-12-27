@@ -19,6 +19,8 @@ export struct Cell {
     skipped: bool,
     // One of the account's uploads.
     upload: bool,
+    // A card of Home that can be told "Not interested".
+    unwanted: bool,
     // In the account's library: 0 where that isn't known, 1 no, 2 yes.
     saved: int,
     // Its place in one's own playlist, and in the list the page was given.

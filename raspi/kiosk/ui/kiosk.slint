@@ -145,6 +145,12 @@ export component Kiosk inherits Window {
     in property <string> elapsed: "0:00";
     in property <string> left: "0:00";
     in property <string> length: "0:00";
+    // The playing song's likes, its shape in bars from 0 to 1, and whether the radio has other mixes.
+    in property <string> likes;
+    in property <[float]> wave;
+    in property <bool> has-mixes;
+    callback mixes(length, length);
+    property <length> liked-room: root.likes == "" ? 0px : 42 * G.u;
     in-out property <float> volume: 1;
     in property <bool> signed-in;
     in property <image> photo;
@@ -487,6 +493,7 @@ export component Kiosk inherits Window {
                 Text { x: 14 * G.u; y: 14 * G.u; height: 32 * G.u; vertical-alignment: center; text: "Up next"; font-family: G.bold; font-size: 20 * G.u; color: G.ink; }
                 if root.queue-length > 1 && !root.queue-picking: Round { x: parent.width - 91 * G.u; y: 8 * G.u; light: 32 * G.u; icon: "\u{e18e}"; size: 16 * G.u; label: "Clear queue"; clicked => { root.clear-queue(); } }
                 if root.queue-length > 0 && root.signed-in && !root.queue-picking: Round { x: parent.width - 130 * G.u; y: 8 * G.u; light: 32 * G.u; icon: "\u{e23f}"; size: 16 * G.u; label: "Save queue to a playlist"; clicked => { root.queue-save(); } }
+                if root.has-mixes && !root.queue-picking: Round { x: parent.width - 208 * G.u; y: 8 * G.u; light: 32 * G.u; icon: "\u{e142}"; size: 16 * G.u; label: "Radio mixes"; clicked(x, y) => { root.mixes(x, y); } }
                 if root.queue-length > 0: Round { x: parent.width - 169 * G.u; y: 8 * G.u; light: 32 * G.u; icon: ""; label: "Select"; dot: root.queue-picking; clicked => { root.queue-select(); } Checks { width: 16 * G.u; height: 16 * G.u; fill: G.muted; } }
                 Round { x: parent.width - 52 * G.u; y: 8 * G.u; light: 32 * G.u; icon: "\u{e1b2}"; size: 16 * G.u; label: "Close"; clicked => { root.drawer = false; } }
                 Autoplay { x: 14 * G.u; y: 49 * G.u; on: root.autoplay; clicked => { root.toggle-autoplay(); } }
@@ -660,6 +667,7 @@ export component Kiosk inherits Window {
                 Autoplay { x: 0; y: -12 * G.u; layer: 1; on: root.autoplay; clicked => { root.toggle-autoplay(); } }
                 if root.queue-length > 1 && !root.queue-picking: Round { x: parent.width - 44 * G.u; y: -14 * G.u; layer: 1; icon: "\u{e18e}"; size: 17 * G.u; label: "Clear queue"; clicked => { root.clear-queue(); } }
                 if root.queue-length > 0 && root.signed-in && !root.queue-picking: Round { x: parent.width - 88 * G.u; y: -14 * G.u; layer: 1; icon: "\u{e23f}"; size: 17 * G.u; label: "Save queue to a playlist"; clicked => { root.queue-save(); } }
+                if root.has-mixes && !root.queue-picking: Round { x: parent.width - 176 * G.u; y: -14 * G.u; layer: 1; icon: "\u{e142}"; size: 17 * G.u; label: "Radio mixes"; clicked(x, y) => { root.mixes(x, y); } }
                 if root.queue-length > 0: Round { x: parent.width - 132 * G.u; y: -14 * G.u; layer: 1; icon: ""; label: "Select"; dot: root.queue-picking; clicked => { root.queue-select(); } Checks { width: 17 * G.u; height: 17 * G.u; fill: G.muted; } }
                 list := Rows { x: 0; y: 32 * G.u; height: parent.height - self.y; list: 1; layer: 1; rows: root.queue; total: root.queue-total; content-y <=> root.queue-y; }
                 Thumb { x: parent.width + 8 * G.u; y: 34 * G.u; height: parent.height - 38 * G.u; y-now: root.queue-y; total: root.queue-total * G.u; }
@@ -775,10 +783,15 @@ export component Kiosk inherits Window {
                 clicked => { root.seek(self.held); }
                 if self.enabled: Spot { layer: 9; value: root.progress; }
             }
+            for bar[i] in root.settings ? [] : root.wave: Rectangle {
+                x: i * parent.width / root.wave.length; y: -self.height - 1 * G.u;
+                width: max(1px, parent.width / root.wave.length - 1px); height: max(2px, bar * 16 * G.u);
+                background: i < seek.shown * root.wave.length ? G.accent : G.accent.with-alpha(0.3);
+            }
             Rectangle { x: 0; y: 0; height: (seek.hot ? 5 : 3) * G.u; background: #ffffff1f; Rectangle { x: 0; width: round(parent.width * seek.shown / 1px) * 1px; background: G.accent; } }
             if seek.hot: Rectangle { x: parent.width * seek.shown - self.width / 2; y: 2.5 * G.u - self.height / 2; width: 14 * G.u; height: self.width; border-radius: self.width / 2; background: G.accent; }
 
-            property <length> words: max(0px, min(max(name.preferred-width + (song.explicit ? 17 * G.u : 0px), by.preferred-width), root.w / 2 - 363 * G.u));
+            property <length> words: max(0px, min(max(name.preferred-width + (song.explicit ? 17 * G.u : 0px), by.preferred-width), root.w / 2 - 363 * G.u - root.liked-room));
             property <bool> any: song.id != "";
             if self.any: Press {
                 x: 16 * G.u; y: 16 * G.u; width: 60 * G.u; height: 60 * G.u; border-radius: 6 * G.u; layer: 9; label: "Open now playing";
@@ -802,8 +815,9 @@ export component Kiosk inherits Window {
                 Spot { layer: 9; }
             }
             if self.any: Heart { x: 93 * G.u + parent.words; y: 24 * G.u; layer: 9; on: root.rating == "like"; label: self.on ? "Remove like" : "Like"; clicked => { root.rate("like"); } }
-            if self.any && !root.hide-dislike: Thumb-Down { x: 129 * G.u + parent.words; y: 24 * G.u; layer: 9; size: 19 * G.u; on: root.rating == "dislike"; label: self.on ? "Remove dislike" : "Dislike"; clicked => { root.rate("dislike"); } }
-            if self.any: Round { x: (root.hide-dislike ? 129 : 165) * G.u + parent.words; y: 24 * G.u; layer: 9; icon: "\u{e0b7}"; size: 18 * G.u; label: "More"; clicked(x, y) => { root.song-menu(x, y); } }
+            if self.any && root.likes != "": Text { x: 127 * G.u + parent.words; y: 38 * G.u; text: root.likes; font-size: 12.5 * G.u; color: G.muted; }
+            if self.any && !root.hide-dislike: Thumb-Down { x: 129 * G.u + root.liked-room + parent.words; y: 24 * G.u; layer: 9; size: 19 * G.u; on: root.rating == "dislike"; label: self.on ? "Remove dislike" : "Dislike"; clicked => { root.rate("dislike"); } }
+            if self.any: Round { x: (root.hide-dislike ? 129 : 165) * G.u + root.liked-room + parent.words; y: 24 * G.u; layer: 9; icon: "\u{e0b7}"; size: 18 * G.u; label: "More"; clicked(x, y) => { root.song-menu(x, y); } }
 
             property <length> mid: root.w / 2 - 22 * G.u;
             Round { x: parent.mid - 123 * G.u; y: 24 * G.u; layer: 9; icon: "\u{e15e}"; size: 18 * G.u; label: "Shuffle"; clicked => { root.send("shuffle"); } }

@@ -13,19 +13,21 @@ pub(super) struct Side {
     hidden: Vec<String>,
     pub home_hidden: Vec<String>,
     pub name: String,
+    /// The waveform over the seek bar.
+    pub wave: bool,
 }
 
 impl Side {
     pub fn read() -> Self {
         let saved: Value = data_file(FILE).and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let list = |key: &str| saved[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-        Self { pins: list("pins"), hidden: list("hidden"), home_hidden: list("home_hidden"), name: saved["name"].as_str().unwrap_or_default().into(), ..Default::default() }
+        Self { pins: list("pins"), hidden: list("hidden"), home_hidden: list("home_hidden"), name: saved["name"].as_str().unwrap_or_default().into(), wave: saved["wave"] == true, ..Default::default() }
     }
 
     fn write(&self) {
         // Only a choice to lose if this fails.
         if let Some(file) = data_file(FILE) {
-            let _ = std::fs::write(file, json!({ "pins": self.pins, "hidden": self.hidden, "home_hidden": self.home_hidden, "name": self.name }).to_string());
+            let _ = std::fs::write(file, json!({ "pins": self.pins, "hidden": self.hidden, "home_hidden": self.home_hidden, "name": self.name, "wave": self.wave }).to_string());
         }
     }
 
@@ -34,6 +36,11 @@ impl Side {
         if hide {
             self.home_hidden.push(title.into());
         }
+        self.write();
+    }
+
+    pub fn keep_wave(&mut self, on: bool) {
+        self.wave = on;
         self.write();
     }
 

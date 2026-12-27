@@ -26,6 +26,7 @@ use crate::{Cell, Choice, G, Kind, Kiosk, Row};
 mod saver;
 mod side;
 mod more;
+mod extra;
 mod tools;
 
 thread_local! {
@@ -130,6 +131,8 @@ enum Act {
     Nothing,
     /// Ends the kiosk: the service stays stopped after this status.
     Exit,
+    /// A card of Home not to be recommended again: its id and kind.
+    NotInterested(String, String),
 }
 
 #[derive(Clone, Default)]
@@ -386,6 +389,10 @@ pub struct App {
     fit_was: Option<Fit>,
     /// Closes the adjustment that opened by itself, where nobody can press anything.
     alone: Timer,
+    /// The mixes the radio offers.
+    chips: Value,
+    /// Asks for the playing song's bars until they are measured.
+    waves: Timer,
 }
 
 pub fn start(ui: &Kiosk) {
@@ -481,9 +488,12 @@ pub fn start(ui: &Kiosk) {
         saver_minute: 0,
         scrolling: Timer::default(),
         alone: Timer::default(),
+        chips: Value::Null,
+        waves: Timer::default(),
     };
     app.live.own = screen::own();
     app.live.saver = saver::minutes();
+    app.live.wave = app.side.wave;
     (app.live.home_hidden, app.live.name) = (app.side.home_hidden.clone(), app.side.name.clone());
     app.watch_saver();
     let kept = Fit::load();
@@ -1167,6 +1177,9 @@ impl App {
                             side::section_menus(&mut a.page.blocks);
                         }
                         a.add_tools(&place, &data);
+                        if place.kind == "credits" && !place.id.starts_with("local-") {
+                            a.upload_date(&place.id);
+                        }
                         a.add_buttons(&place, &data);
                         a.suggested.clear();
                         if place.kind == "playlist" && a.signed_in == Some(true) && !["LM", "FEmusic_liked_videos"].contains(&place.id.as_str()) {
@@ -1318,6 +1331,7 @@ impl App {
         let path = match &self.page.more {
             More::Home(token) => format!("home?more={}", enc(token)),
             More::Again(token) => format!("listenagain?more={}", enc(token)),
+            More::History(token) => format!("history?more={}", enc(token)),
             _ => return,
         };
         self.fetching = true;
@@ -1332,6 +1346,16 @@ impl App {
                 // One that didn't come is asked for again by the next scroll.
                 let Ok(mut data) = answer else { return };
                 a.side.drop_hidden(&mut data);
+                if let More::History(token) = &a.page.more {
+                    // A token that comes back again ends the list too.
+                    let next = data["continuation"].as_str().filter(|t| !t.is_empty() && t != token).map(str::to_owned);
+                    a.add_songs(&data["tracks"], next.is_none());
+                    if let Some(next) = next {
+                        a.page.more = More::History(next);
+                    }
+                    a.hear_ratings();
+                    return a.fetch_more();
+                }
                 let old = std::mem::take(&mut a.page.more);
                 let token = data["more"].as_str().unwrap_or_default().to_owned();
                 match &old {
@@ -1611,6 +1635,12 @@ impl App {
         // The kiosk's own, kept on this Pi.
         if path == "saver" {
             return self.keep_saver(body["minutes"].as_u64().unwrap_or(0) as u32);
+        }
+        if path == "wave" {
+            self.side.keep_wave(body["on"] == true);
+            self.live.wave = self.side.wave;
+            self.wave_later();
+            return self.redraw();
         }
         if ["channel", "speaker", "spotify/signout"].contains(&path) {
             self.say("Working on it…");
@@ -1948,6 +1978,7 @@ impl App {
             "newreleases" => self.open("newreleases", "", &id),
             "listenagain" => self.open("listenagain", &id, "Listen again"),
             "download" => self.whole_list("download"),
+            "again-shuffle" => self.shuffle_again(),
             "save" => {
                 let act = self.save_list(&self.place().clone(), id == "on");
                 self.act(act);
@@ -2167,6 +2198,11 @@ impl App {
             return;
         }
         let id = c.id.to_string();
+        let unwanted = || (false, "\u{e189}", "Not interested".to_owned(), Act::NotInterested(id.clone(), if c.kind == "track" { "song".into() } else { c.kind.to_string() }));
+        // Of a card that isn't a song, that is all there is to do.
+        if c.unwanted && !["song", "track", "queue"].contains(&c.kind.as_str()) {
+            return self.open_menu(&c.title, &c.artists, vec![unwanted()], x, y);
+        }
         let rating = self.ratings.get(&id).cloned().unwrap_or_default();
         let post = |path: &str, body: Value, say| Act::Post(Post { path: path.into(), body, say, ..Default::default() });
         let (liked, disliked) = (rating == "like", rating == "dislike");
@@ -2250,6 +2286,9 @@ impl App {
         // There is nothing to copy to on a TV: the address is shown.
         if !id.starts_with("local-") {
             lines.push((false, "", "Show link".to_owned(), Act::Link(format!("https://music.youtube.com/watch?v={id}"))));
+        }
+        if c.unwanted {
+            lines.push(unwanted());
         }
         self.open_menu(&c.title, &c.artists, lines, x, y);
         if !id.starts_with("local-") {
@@ -2361,6 +2400,7 @@ impl App {
             Act::Set(path, body) => self.save(path, body),
             Act::BitPerfect => self.bit_perfect(),
             Act::Nothing => {}
+            Act::NotInterested(id, kind) => self.not_interested(id, kind),
             Act::Exit => std::process::exit(EXIT),
             Act::Swap(id, codec, from) => {
                 self.post("swap", json!({ "id": id, "is": from, "position": self.clock.now(), "codec": codec }));
@@ -2559,6 +2599,10 @@ impl App {
             }
         }
         self.lyrics_rev = s["lyrics_rev"].as_u64().unwrap_or(0);
+        if self.chips != s["chips"] {
+            self.chips = s["chips"].clone();
+            self.ui.set_has_mixes(self.chips.as_array().is_some_and(|c| !c.is_empty()));
+        }
 
         if let Some(rating) = s["rating"].as_str().filter(|_| fresh) {
             self.ratings.insert(id.clone(), rating.to_owned());
@@ -2589,6 +2633,7 @@ impl App {
             self.current = song.clone();
             self.looked = 0;
             self.ui.set_song(song);
+            self.new_song();
             self.ui.global::<G>().set_current(id.as_str().into());
             if id.is_empty() {
                 self.ui.set_now(false);

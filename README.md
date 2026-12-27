@@ -85,8 +85,15 @@ The desktop app's own README is kept in [docs/README.ytm-rs.md](docs/README.ytm-
 - **SponsorBlock:** skips the non-music parts of music videos.
 - **Remote and Stream Deck:** remote control on port 26540.
 
+**New in 0.3.1** (in the web dashboard; the kiosk has them too, in builds after 0.3.1)
+- **Aeri Link:** turn it on in **Settings › Connections**, pair the Aeri phone app, then control the Pi from the phone and move music between them. The dashboard cannot control the phone yet.
+- **Sound:** bass boost and preset buttons.
+- **Radio and queue:** chips that change the kind of radio, and a setting to keep the order of added songs.
+- **Library:** older listening history as you scroll, a **Shuffle** button on Listen again, like count, upload date and **Not interested**.
+- **Network and looks:** DNS over HTTPS (**Settings › Advanced**) and an optional waveform on the seek bar.
+
 **On your phone**
-- **Media controls:** the song, with play, pause, skip and seek, in the phone's notification and lock screen after one tap on the dashboard.
+- **Media controls:** the song, with play, pause, skip and seek, in the phone's notification and lock screen after one tap on the dashboard. They follow the next song while the page is in the background.
 - **Install as an app:** opened over HTTPS, the dashboard installs to the home screen and runs full screen.
 
 Not available without a screen: Discord, themes, the mini player, music videos, song recognition, Sing and desktop notifications.

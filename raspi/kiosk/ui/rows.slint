@@ -27,12 +27,12 @@ component Card inherits Rectangle {
         x: 0; y: 191 * G.u; width: parent.width; height: min(self.preferred-height, 38 * G.u);
         text: cell.title; font-family: G.semi; font-size: 14.5 * G.u; wrap: word-wrap; overflow: elide; color: root.current ? G.lit : G.ink;
     }
-    Text { x: 0; y: name.y + name.height + 4 * G.u; width: parent.width - (cell.kind == "song" ? 34 * G.u : 0px); text: cell.by; font-size: 13 * G.u; color: G.muted; overflow: elide; }
+    Text { x: 0; y: name.y + name.height + 4 * G.u; width: parent.width - (cell.kind == "song" || cell.unwanted ? 34 * G.u : 0px); text: cell.by; font-size: 13 * G.u; color: G.muted; overflow: elide; }
     disc := Disc {
         x: 128 * G.u; y: 128 * G.u + 8 * G.u * (1 - root.risen); background: #0000008c; label: "Play " + cell.title;
         visible: root.over; clicked => { G.play(0, root.on-row, root.n); }
     }
-    if cell.kind == "song": Round {
+    if cell.kind == "song" || cell.unwanted: Round {
         list: 0; light: 30 * G.u; 
         x: parent.width - 36 * G.u; y: name.y + name.height - 12 * G.u; icon: "\u{e0b7}"; size: 18 * G.u; label: "More for " + cell.title; clicked(x, y) => { G.more(0, root.on-row, root.n, x, y); }
     }

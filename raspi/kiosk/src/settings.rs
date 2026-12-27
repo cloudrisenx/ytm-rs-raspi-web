@@ -76,8 +76,8 @@ pub fn shown(key: &str, v: f64) -> String {
     match key {
         "crossfade_secs" => format!("{v} s"),
         "speed" => format!("{v}×"),
-        "reverb" if v == 0.0 => "Off".into(),
-        "reverb" => format!("{v}%"),
+        "reverb" | "bass" if v == 0.0 => "Off".into(),
+        "reverb" | "bass" => format!("{v}%"),
         "balance" if v == 0.0 => "Center".into(),
         "balance" => format!("{} {}", if v < 0.0 { "L" } else { "R" }, v.abs()),
         _ => format!("{sign}{}", v.abs()),
@@ -130,7 +130,7 @@ fn slider(path: &'static str, prefs: &Value, key: &'static str, title: &str, hin
 
 /// Everything that changes the samples, off: what the DAC gets is the file's own.
 pub fn neutral() -> Map<String, Value> {
-    let Value::Object(all) = json!({ "crossfeed": 0, "mono": false, "balance": 0, "equalizer": false, "reverb": 0, "normalize": false, "speed": 1, "pitch": 0 }) else { unreachable!() };
+    let Value::Object(all) = json!({ "crossfeed": 0, "mono": false, "balance": 0, "equalizer": false, "reverb": 0, "bass": 0, "normalize": false, "speed": 1, "pitch": 0 }) else { unreachable!() };
     all
 }
 
@@ -138,7 +138,7 @@ pub fn bit_perfect(settings: &Value) -> bool {
     neutral().iter().all(|(k, v)| settings[k] == *v || settings[k].as_f64().is_some_and(|n| Some(n) == v.as_f64()))
 }
 
-pub const BIT_PERFECT: &str = "Crossfeed, equalizer, reverb, speed and normalization off, so the DAC gets the file's own samples. Switch off to get your settings back.";
+pub const BIT_PERFECT: &str = "Crossfeed, equalizer, reverb, bass boost, speed and normalization off, so the DAC gets the file's own samples. Switch off to get your settings back.";
 
 const CATEGORIES: [&str; 12] = ["downloads", "screen", "kiosk", "account", "connections", "playback", "sound", "equalizer", "lyrics", "videos", "content", "advanced"];
 
@@ -283,11 +283,11 @@ pub fn needs(category: &str) -> &'static [&'static str] {
         "equalizer" => &["settings"],
         "lyrics" => &["settings", "extras"],
         "content" => &["libsettings", "extras"],
-        "connections" => &["account", "outputs", "sources", "spotify", "extras"],
+        "connections" => &["account", "outputs", "sources", "spotify", "extras", "link"],
         "downloads" => &["libsettings"],
         "screen" | "kiosk" => &[],
-        "search" => &["account", "settings", "playback", "song_sounds", "outputs", "speaker", "extras", "libsettings", "sources", "spotify"],
-        "advanced" => &["extras"],
+        "search" => &["account", "settings", "playback", "song_sounds", "outputs", "speaker", "extras", "libsettings", "sources", "spotify", "link", "dns"],
+        "advanced" => &["extras", "dns"],
         _ => &["account"],
     }
 }
@@ -339,6 +339,8 @@ pub struct Live {
     pub search: String,
     /// The name others in a jam see; empty: the player's own.
     pub name: String,
+    /// The waveform over the seek bar, on this screen.
+    pub wave: bool,
 }
 
 /// The kiosk itself: the web page has nothing like it.
@@ -497,6 +499,8 @@ pub fn page(category: &str, prefs: &Prefs, live: &Live) -> Page {
                 toggle("playback", playback, "shuffle_unplayed_albums", "Shuffle only unplayed album tracks", "When you shuffle during an album, only tracks that haven't started playing in this queue are shuffled next."),
                 toggle("playback", playback, "smart_shuffle", "Smart shuffle", "While shuffling, songs like the one playing are mixed in, one after every three."),
                 sleep,
+                toggle("settings", settings, "queue_in_order", "Keep the order of added songs", "Add to queue plays right after the songs you added before, not at the end."),
+                row("Waveform on the seek bar", "The shape of the song above the bar, on this screen. Measuring it takes the Pi a moment.", vec![switch("Waveform on the seek bar", live.wave, Act::Send { path: "wave", body: json!({ "on": !live.wave }), ask: None })]),
             ]));
             head(&mut blocks, "Between songs");
             let fades = playback["crossfade"] == true;
@@ -516,12 +520,23 @@ pub fn page(category: &str, prefs: &Prefs, live: &Live) -> Page {
             blocks.push(Block::Set(between));
             if !settings.is_null() {
                 head(&mut blocks, "Speed and effects");
+                const VIBES: [(&str, f64, bool, u32, u32, u32); 5] = [("Slowed", 0.85, false, 55, 1, 30), ("Daycore", 0.75, false, 65, 2, 20), ("Nightcore", 1.25, false, 0, 0, 10), ("Sped up", 1.15, true, 10, 0, 15), ("Normal", 1.0, true, 0, 0, 0)];
+                let vibes = VIBES.map(|(name, speed, keep, reverb, room, bass)| {
+                    let on = settings["speed"].as_f64().is_some_and(|s| (s - speed).abs() < 0.001) && settings["reverb"] == reverb && settings["bass"] == bass;
+                    (name.to_owned(), on, json!({ "speed": number(speed), "keep_pitch": keep, "pitch": 0, "reverb": reverb, "room": room, "bass": bass }))
+                });
+                let mut vibe = pick("Sound preset", "Speed, reverb and bass set together. Normal puts them back.", "settings", vibes.into());
+                if vibe.controls[0].0.title.is_empty() {
+                    vibe.controls[0].0.title = "Custom".into();
+                }
                 let mut effects = vec![
+                    vibe,
                     slider("settings", settings, "speed", "Speed", "", Scale { lo: 0.5, hi: 2.0, step: 0.05 }),
                     toggle("settings", settings, "keep_pitch", "Keep the pitch", "Faster or slower without sounding higher or lower. Off, the pitch changes with the speed, like a record."),
                     slider("settings", settings, "pitch", "Transpose", "Higher or lower by semitones, at the same speed. 12 is an octave. Stutters on a Pi 2: keep it at 0 there.", Scale { lo: -12.0, hi: 12.0, step: 1.0 }),
                     slider("settings", settings, "reverb", "Reverb", "Songs sound as if played in a room or a hall. Only you hear it: downloads don't get it.", Scale { lo: 0.0, hi: 100.0, step: 5.0 }),
                     choice("settings", settings, "room", "Room size", &[(json!(0), "Room"), (json!(1), "Hall"), (json!(2), "Big hall")]),
+                    slider("settings", settings, "bass", "Bass boost", "More of the low end.", Scale { lo: 0.0, hi: 100.0, step: 5.0 }),
                 ];
                 effects.extend(own_sound(live));
                 blocks.push(Block::Set(effects));
@@ -690,7 +705,10 @@ pub fn page(category: &str, prefs: &Prefs, live: &Live) -> Page {
                 ]));
             }
         }
-        "connections" => connections(&mut blocks, get("account"), get("outputs"), get("sources"), get("spotify"), extras),
+        "connections" => {
+            aeri_link(&mut blocks, get("link"));
+            connections(&mut blocks, get("account"), get("outputs"), get("sources"), get("spotify"), extras);
+        }
         "downloads" => {
             let format = if lib["format"] == "" { json!("aac") } else { lib["format"].clone() };
             let words = if lib["lyrics"] == "" { json!("synced") } else { lib["lyrics"].clone() };
@@ -718,6 +736,17 @@ pub fn page(category: &str, prefs: &Prefs, live: &Live) -> Page {
                 row("Audio cache", "", vec![button("Clear audio cache", "extras", json!({ "clear_cache": true }), Some(["Clear the audio cache?", "Songs kept on disk load again when they play.", "Clear"]))]),
             ]));
             blocks.push(Block::Set(vec![toggle("extras", extras, "report_plays", "Add to YouTube Music history", "Songs played here appear in your account’s history")]));
+            let dns = get("dns");
+            if !dns.is_null() {
+                head(&mut blocks, "Network");
+                let hint = if dns["restart"] == true { "Saved. It starts with the player’s next start." } else { "Look up addresses over an encrypted connection. A custom address is typed on a phone or a computer." };
+                let modes = [("system", "System"), ("cloudflare", "Cloudflare"), ("google", "Google")].map(|(mode, name)| (name.to_owned(), dns["mode"] == mode, json!({ "mode": mode })));
+                let mut over = pick("DNS over HTTPS", hint, "dns", modes.into());
+                if dns["mode"] == "custom" {
+                    over.controls[0].0.title = "Custom".into();
+                }
+                blocks.push(Block::Set(vec![over]));
+            }
         }
         _ => {
             let channels = get("account")["channels"].as_array().map_or(&[][..], Vec::as_slice);
@@ -757,6 +786,35 @@ pub fn outputs_list(outputs: &Value) -> Vec<(String, bool, Value)> {
         o["kind"].as_str().filter(|k| *k != "local").map_or(name.clone(), |k| format!("{name} ({k})"))
     };
     outputs["list"].as_array().into_iter().flatten().map(|o| (name(o), outputs["current"] == o["key"], json!({ "output": o["key"] }))).collect()
+}
+
+/// The Aeri phone app: its code is read off this screen.
+fn aeri_link(blocks: &mut Vec<Block>, link: &Value) {
+    if link.is_null() {
+        return;
+    }
+    let on = link["on"] == true;
+    blocks.push(Block::Label("Aeri Link".into()));
+    let address: Vec<&str> = link["address"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let at = if on && !address.is_empty() { format!(" This player: {}.", address.join(" or ")) } else { String::new() };
+    let mut list = vec![row("Aeri Link", &format!("Control this Pi from the Aeri app on your phone, and move music between them.{at}"), vec![switch("Aeri Link", on, Act::Send { path: "link", body: json!({ "on": !on }), ask: None })])];
+    if on {
+        match link["code"].as_str() {
+            Some(code) => {
+                let spaced = code.chars().map(String::from).collect::<Vec<_>>().join(" ");
+                list.push(Item { kind: Kind::Code, ..row(&spaced, "In the app, choose Pair a computer, then type this code.", vec![(cell("note", "", "The code works for a short while"), Act::Band)]) });
+                list.push(row("Pairing", "", vec![button("Cancel", "link", json!({ "pair": false }), None)]));
+            }
+            None => list.push(row("Pair a phone", "The phone must be on the same Wi-Fi.", vec![button("Show code", "link", json!({ "pair": true }), None)])),
+        }
+        for phone in link["phones"].as_array().into_iter().flatten() {
+            let name = phone["name"].as_str().unwrap_or_default();
+            let question = format!("Forget {name}?");
+            let hint = if phone["here"] == true { "Connected" } else { "Paired" };
+            list.push(row(name, hint, vec![button("Forget", "link", json!({ "forget": phone["id"] }), Some([&question, "It has to be paired again to control this Pi.", "Forget"]))]));
+        }
+    }
+    blocks.push(Block::Set(list));
 }
 
 /// Only how they are and a way to turn them off: connecting takes a key or a password, which
@@ -909,7 +967,7 @@ mod tests {
 
     #[test]
     fn bit_perfect_is_only_with_everything_off() {
-        let mut settings = json!({ "crossfeed": 0, "mono": false, "balance": 0, "equalizer": false, "reverb": 0, "normalize": false, "speed": 1.0, "pitch": 0, "eq": [3.0] });
+        let mut settings = json!({ "crossfeed": 0, "mono": false, "balance": 0, "equalizer": false, "reverb": 0, "bass": 0, "normalize": false, "speed": 1.0, "pitch": 0, "eq": [3.0] });
         assert!(bit_perfect(&settings));
         settings["speed"] = json!(1.05);
         assert!(!bit_perfect(&settings));

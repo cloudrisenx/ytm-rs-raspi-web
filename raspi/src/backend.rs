@@ -303,6 +303,16 @@ impl Req {
     }
 }
 
+/// Puts this thread behind everything else, the sound above all.
+fn give_way() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: plain syscalls on this thread with a valid parameter. Lowering needs no right.
+    unsafe {
+        libc::sched_setscheduler(0, libc::SCHED_OTHER, &libc::sched_param { sched_priority: 0 });
+        libc::setpriority(libc::PRIO_PROCESS, 0, 15);
+    }
+}
+
 /// The newest custom-lyrics edit (a save or reset) each song has had this run, so one that
 /// finishes after a newer one doesn't undo it. Held while an edit writes; taken before
 /// `downloads`' own lock.
@@ -2866,7 +2876,14 @@ impl Backend {
             };
         }
         let started = std::time::Instant::now();
-        let wave = tokio::task::spawn_blocking(move || crate::waveform::measure(shared)).await??;
+        // A thread of its own, not the pool's: its priority is lowered for good. The service
+        // runs the player real-time, and this would take a Pi 2's core from the sound.
+        let (done, measured) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new().name("waveform".into()).spawn(move || {
+            give_way();
+            let _ = done.send(crate::waveform::measure(shared));
+        })?;
+        let wave = measured.await??;
         log::debug!("waveform {video_id}: measured in {:.1?}", started.elapsed());
         Ok(wave)
     }

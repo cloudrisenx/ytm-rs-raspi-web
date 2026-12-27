@@ -65,6 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         with(|a| done = a.let_go());
         done
     });
+    ui.on_mixes(|x, y| with(|a| a.mixes(x, y)));
     ui.on_queue_select(|| with(app::App::queue_select));
     ui.on_queue_save(|| with(app::App::queue_save));
     ui.on_new_playlist(|| with(|a| a.new_playlist(Vec::new())));

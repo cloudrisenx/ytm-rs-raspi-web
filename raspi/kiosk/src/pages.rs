@@ -46,6 +46,8 @@ pub enum More {
     Home(String),
     /// Listen again's next page.
     Again(String),
+    /// Older listens.
+    History(String),
     /// A long playlist still coming in: its load.
     Playlist(u64),
 }
@@ -200,7 +202,7 @@ pub fn versions(state: &Value, local: &Value, back: Option<&str>) -> Vec<Version
 }
 
 /// 121M, 5.2K: as the web page's compact numbers.
-fn compact(n: f64) -> String {
+pub fn compact(n: f64) -> String {
     let (value, unit) = if n >= 999_500_000.0 { (n / 1e9, "B") } else if n >= 999_500.0 { (n / 1e6, "M") } else if n >= 1000.0 { (n / 1e3, "K") } else { (n, "") };
     if value < 99.95 && !unit.is_empty() { format!("{value:.1}{unit}").replace(".0", "") } else { format!("{value:.0}{unit}") }
 }
@@ -260,6 +262,7 @@ fn item(v: &Value) -> Cell {
     // A card's line has no room for these.
     (cell.album, cell.time, cell.plays) = Default::default();
     cell.round = kind == "artist";
+    cell.unwanted = v["not_interested"] == true;
     cell
 }
 
@@ -488,6 +491,9 @@ pub fn page(kind: &str, id: &str, title: &str, data: &Value) -> Page {
                 let [play, shuffle, _] = play_buttons();
                 blocks.push(Block::Chips(if id == "history" { vec![shuffle] } else { vec![play, shuffle] }));
                 more = data["more"].as_u64().map_or(More::None, More::Playlist);
+                if id == "history" {
+                    more = token(&data["continuation"]).map_or(More::None, More::History);
+                }
                 if id == "downloads" {
                     blocks.push(note(about));
                 }
@@ -588,6 +594,7 @@ pub fn page(kind: &str, id: &str, title: &str, data: &Value) -> Page {
         }
         "listenagain" => {
             blocks.push(Block::Title(title.into()));
+            blocks.push(Block::Chips(vec![cell("again-shuffle", "", "Shuffle")]));
             blocks.push(Block::Wrap(items(&data["items"])));
             more = token(&data["more"]).map_or(More::None, More::Again);
         }
