@@ -693,7 +693,9 @@ if (quiet) {
 }
 
 let lost = 0; // polls in a row that got no answer
+let pollTimer, polled = 0;
 async function poll() {
+  polled = Date.now();
   // A phone with the screen off keeps looking while it shows the controls.
   if (!document.hidden || (quiet && !quiet.paused)) {
     try {
@@ -713,8 +715,13 @@ async function poll() {
     }
   }
   // Quick while a song is on its way, so the bar and the title do not trail behind it.
-  setTimeout(poll, lost ? 2000 : state?.loading ? 250 : 1000);
+  clearTimeout(pollTimer); // one chain of looks, however many started this one
+  pollTimer = setTimeout(poll, lost ? 2000 : state?.loading ? 250 : 1000);
 }
+
+// A hidden page's timers are slowed to as little as one a minute, but a playing sound's events are not:
+// without this the phone's controls stay on a song that has ended.
+quiet?.addEventListener("timeupdate", () => document.hidden && Date.now() - polled > 1500 && poll());
 
 // The player only queues from the list it answered last; a row from an older list starts radio.
 async function play(id) {
@@ -1572,13 +1579,21 @@ function cardItem(item) {
   button.append(art(image), node("span", "name", item.title), node("span", "by", [item.subtitle, plays(item.plays)].filter(Boolean).join(" • ")));
   button.addEventListener("click", tapItem(item));
   entry.append(button, playDisc(item));
+  if (item.not_interested && item.kind !== "song") {
+    const more = node("button", "act card-more");
+    more.type = "button";
+    more.setAttribute("aria-label", "More for " + item.title);
+    more.append(icon(MORE));
+    more.addEventListener("click", () => menu(item.title, [menuChoice("Not interested", () => notInterested(item, entry))]));
+    entry.append(more);
+  }
   if (item.kind === "song") {
     entry.dataset.card = item.id;
     const more = node("button", "act card-more");
     more.type = "button";
     more.setAttribute("aria-label", "More for " + item.title);
     more.append(icon(MORE));
-    more.addEventListener("click", () => songMenu(item));
+    more.addEventListener("click", () => songMenu(item, item.not_interested ? [["Not interested", () => notInterested(item, entry)]] : []));
     entry.append(more);
   }
   return entry;
@@ -1910,6 +1925,7 @@ async function listenAgain(params, load) {
   let drawn = 0;
   const draw = () => {
     list.append(...mine.items.slice(drawn).map(cardItem));
+    shuffleAgain(mine);
     drawn = mine.items.length;
     if (mine.more === null) return drawn || say("Nothing here yet.", 0);
     if (!drawn) return next();
@@ -1982,6 +1998,7 @@ async function page() {
       tuck();
       drawSideButtons();
       list.append(...songRows(data.tracks, data.extra, data.tools?.start));
+      if (kind === "history") olderListens(data, list, () => load === loads);
       // A phone's buttons are one row to swipe: these go under it.
       $("page").replaceChildren(...(data.tools && phone.matches ? [data.tools.box] : []), list);
       data.tools?.draw();
@@ -2254,7 +2271,7 @@ function drawSide() {
 function readout(key, value) {
   value = Math.round(value * 100) / 100;
   if (key === "speed") return value + "×";
-  if (key === "reverb") return value ? value + "%" : "Off";
+  if (key === "reverb" || key === "bass") return value ? value + "%" : "Off";
   if (key === "balance") return value ? (value < 0 ? "L " : "R ") + Math.abs(value) : "Center";
   return (value > 0 ? "+" : value < 0 ? "−" : "") + Math.abs(value);
 }
@@ -3274,14 +3291,14 @@ async function openOutputs(again) {
     const note = !data.search ? "" : wait ? (speakers.length ? "Looking for more…" : "Looking for speakers…") : speakers.length ? "" : "No speakers found";
     const items = [node("p", "caption", "This Pi"), ...rows(data.list.filter((o) => o.kind === "local")), node("hr", ""), node("p", "caption", "On your network"), search, ...rows(speakers), ...(note ? [node("p", "hint", note)] : [])];
     // Bit-perfect: everything that changes the samples off (and the song plays straight to a USB DAC).
-    const neutral = { crossfeed: 0, mono: false, balance: 0, equalizer: false, reverb: 0, normalize: false, speed: 1, pitch: 0 };
+    const neutral = { crossfeed: 0, mono: false, balance: 0, equalizer: false, reverb: 0, bass: 0, normalize: false, speed: 1, pitch: 0 };
     const exact = Object.entries(neutral).every(([k, v]) => settings[k] === v);
     const bit = node("button", "choice bit", "");
     bit.type = "button";
     bit.setAttribute("role", "switch");
     bit.setAttribute("aria-checked", String(exact));
     const text = node("span", "bit-text", "");
-    text.append(node("b", "", "Bit-perfect"), node("small", "", "Crossfeed, equalizer, reverb, speed and normalization off, so the DAC gets the file's own samples. Switch off to get your settings back."));
+    text.append(node("b", "", "Bit-perfect"), node("small", "", "Crossfeed, equalizer, reverb, bass boost, speed and normalization off, so the DAC gets the file's own samples. Switch off to get your settings back."));
     bit.append(text, node("span", "bp-switch", ""));
     bit.addEventListener("click", async () => {
       // Stays open: the switch slides at once, and moves back if the Pi says no.
@@ -4096,3 +4113,221 @@ $("gsignin").addEventListener("close", () => {
   $("g-text").value = "";
   gSend({ action: "stop" });
 });
+
+// Aeri Link: pairing Aeri on a phone with this player.
+let linkTimer;
+async function aeriLink(body) {
+  clearTimeout(linkTimer);
+  try {
+    const data = await api("link", body);
+    $("link-on").checked = data.on;
+    $("link-more").hidden = !data.on;
+    const where = data.address?.length ? " This player: " + data.address.join(" or ") + "." : "";
+    $("link-state").textContent = data.code
+      ? "Type " + data.code + " in Aeri on your phone within " + data.left + " s." + where
+      : data.phones.length ? "" : "No phone is paired yet.";
+    $("link-pair").textContent = data.code ? "Cancel" : "Pair phone";
+    $("link-pair").onclick = () => aeriLink({ pair: !data.code });
+    $("link-phones").replaceChildren(...data.phones.map((p) => {
+      const li = node("li", "set-line");
+      const label = node("span", "");
+      label.append(node("b", "", p.name), node("small", "", p.here ? "Connected" : "Not connected"));
+      const forget = node("button", "pill quiet", "Forget");
+      forget.type = "button";
+      forget.addEventListener("click", () => aeriLink({ forget: p.id }));
+      li.append(label, forget);
+      return li;
+    }));
+    // The code counts down, and a phone that pairs shows up.
+    if (data.code) linkTimer = setTimeout(aeriLink, 1000);
+  } catch (error) {
+    say(error.message, 8000);
+  }
+}
+$("link-on").addEventListener("change", () => aeriLink({ on: $("link-on").checked }));
+aeriLink();
+
+// One-press presets, with the desktop's numbers (src/ui/song_sound.rs, Vibe).
+const VIBES = {
+  slowed: { speed: 0.85, keep_pitch: false, pitch: 0, reverb: 55, room: 1, bass: 30 },
+  daycore: { speed: 0.75, keep_pitch: false, pitch: 0, reverb: 65, room: 2, bass: 20 },
+  nightcore: { speed: 1.25, keep_pitch: false, pitch: 0, reverb: 0, bass: 10 },
+  spedup: { speed: 1.15, keep_pitch: true, pitch: 0, reverb: 10, room: 0, bass: 15 },
+  normal: { speed: 1, keep_pitch: true, pitch: 0, reverb: 0, bass: 0 },
+};
+for (const button of document.querySelectorAll("[data-vibe]")) {
+  button.addEventListener("click", async () => {
+    try {
+      applySettings(await api("settings", VIBES[button.dataset.vibe]));
+    } catch (error) {
+      say(error.message, 8000);
+    }
+  });
+}
+
+function menuChoice(label, run) {
+  const button = node("button", "choice", label);
+  button.type = "button";
+  button.addEventListener("click", () => {
+    $("menu").close();
+    run();
+  });
+  return button;
+}
+
+async function notInterested(item, entry) {
+  if (await send("not_interested", { id: item.id, kind: item.kind })) entry.remove();
+}
+
+// Recently played goes further back as its end comes near.
+function olderListens(data, list, alive) {
+  if (!data.continuation) return;
+  let token = data.continuation;
+  const used = new Set();
+  const end = node("li", "hint", "Loading older songs…");
+  list.append(end);
+  const watch = new IntersectionObserver(async ([entry]) => {
+    if (!entry.isIntersecting || used.has(token)) return;
+    used.add(token);
+    try {
+      const next = await api("history?more=" + encodeURIComponent(token));
+      if (!alive()) return watch.disconnect();
+      const before = data.tracks.length;
+      data.tracks.push(...next.tracks);
+      end.before(...songRows(next.tracks, (song, i) => data.extra?.(song, before + i) || []));
+      token = next.continuation;
+      watch.unobserve(end);
+      if (token && !used.has(token)) watch.observe(end);
+      else end.remove();
+    } catch (error) {
+      used.delete(token);
+      say(error.message, 8000);
+    }
+  }, { rootMargin: "400px" });
+  watch.observe(end);
+}
+
+// Listen again's own page: its songs in a random order.
+function shuffleAgain(mine) {
+  const songs = mine.items.filter((item) => item.kind === "song");
+  if (songs.length < 2 || $("page-actions").querySelector("[data-shuffle]")) return;
+  const button = action("Shuffle", () => {
+    const ids = mine.items.filter((item) => item.kind === "song").map((item) => item.id);
+    for (let i = ids.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [ids[i], ids[j]] = [ids[j], ids[i]];
+    }
+    send("play_list", { ids, index: 0 });
+  });
+  button.dataset.shuffle = "";
+  $("page-actions").append(button);
+}
+
+// Song info: the day a video was uploaded, when YouTube says.
+async function uploadedOn(id, box) {
+  try {
+    const { day } = await api("uploaded?id=" + encodeURIComponent(id));
+    if (day == null || state?.track?.id !== id || !box.isConnected) return;
+    const date = new Date(day * 86400000).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
+    box.append(node("p", "label", "Uploaded"), node("p", "", date));
+  } catch {}
+}
+
+// The radio's mixes over Up next.
+let chipsShown = "";
+function drawChips() {
+  const chips = state?.chips || [];
+  const key = JSON.stringify(chips);
+  if (key === chipsShown) return;
+  chipsShown = key;
+  $("radio-chips").hidden = !chips.length;
+  $("radio-chips").replaceChildren(...chips.map((c) => {
+    const button = node("button", "chip", c.title);
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(c.selected));
+    button.addEventListener("click", () => send("radio/chip", { mix: c.mix }));
+    return button;
+  }));
+}
+
+// The heart says how many like the song playing.
+let likesFor = "";
+async function drawLikes() {
+  const id = state?.track?.id || "";
+  if (id === likesFor || document.hidden) return;
+  likesFor = id;
+  const count = $("like-count");
+  count.textContent = "Like";
+  if (!id) return;
+  try {
+    const { likes } = await api("likes?id=" + encodeURIComponent(id));
+    if (likesFor === id && likes != null) count.textContent = Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(likes);
+  } catch {}
+}
+
+// The song's shape over the seek bar, when this device asks for it.
+const wave = { on: localStorage.getItem("waveform") === "1", id: "", bars: [], asking: false, after: 0 };
+$("wave-on").checked = wave.on;
+$("wave-on").addEventListener("change", () => {
+  wave.on = $("wave-on").checked;
+  localStorage.setItem("waveform", wave.on ? "1" : "0");
+  wave.id = "";
+  drawWave();
+});
+async function drawWave() {
+  const id = state?.track?.id || "";
+  if (id !== wave.id) Object.assign(wave, { id, bars: [], after: Date.now() + 4000 });
+  const canvas = $("wave");
+  // Not before the song has had time to arrive; asked again until it has.
+  if (wave.on && id && !wave.bars.length && !wave.asking && !document.hidden && Date.now() > wave.after) {
+    wave.asking = true;
+    try {
+      const { bars } = await api("wave");
+      if (wave.id === id) Object.assign(wave, { bars, after: Date.now() + 10000 });
+    } catch {
+      wave.after = Date.now() + 10000;
+    }
+    wave.asking = false;
+  }
+  canvas.hidden = !wave.on || !wave.bars.length;
+  if (canvas.hidden || !canvas.clientWidth) return;
+  [canvas.width, canvas.height] = [canvas.clientWidth, canvas.clientHeight];
+  const paint = canvas.getContext("2d");
+  const step = canvas.width / wave.bars.length;
+  const played = state.duration > 0 ? state.position / state.duration : 0;
+  const color = getComputedStyle(canvas).color;
+  wave.bars.forEach((bar, i) => {
+    const height = Math.max(2, bar * canvas.height);
+    paint.globalAlpha = i / wave.bars.length < played ? 1 : 0.3;
+    paint.fillStyle = color;
+    paint.fillRect(i * step, (canvas.height - height) / 2, Math.max(1, step - 1), height);
+  });
+}
+
+// DNS over HTTPS. A custom address is never sent back, so its field starts empty.
+async function dnsSetting(body) {
+  try {
+    const { mode, restart } = await api("dns", body);
+    $("dns-mode").value = mode;
+    $("dns-form").hidden = mode !== "custom";
+    if (restart) $("dns-note").textContent = "Saved. It starts with the player's next start.";
+  } catch (error) {
+    say(error.message, 8000);
+  }
+}
+$("dns-mode").addEventListener("change", () => {
+  if ($("dns-mode").value === "custom") $("dns-form").hidden = false;
+  else dnsSetting({ mode: $("dns-mode").value });
+});
+$("dns-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  dnsSetting({ mode: "custom", url: $("dns-url").value });
+});
+dnsSetting();
+
+setInterval(() => {
+  if (!state) return;
+  drawChips();
+  drawLikes();
+  drawWave();
+}, 1000);

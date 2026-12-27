@@ -65,6 +65,8 @@ pub fn card_item(card: &Card) -> Value {
 pub struct Settings {
     pub autoplay: bool,
     pub lyrics: bool,
+    /// "Add to queue" plays the songs added by hand in the order they were added.
+    pub queue_in_order: bool,
     pub sponsorblock: bool,
     pub normalize: bool,
     pub equalizer: bool,
@@ -82,6 +84,8 @@ pub struct Settings {
     pub pitch: i32,
     /// 0 (off) to 100.
     pub reverb: u8,
+    /// The bass boost, 0 (off) to 100.
+    pub bass: u8,
     pub room: u8,
     pub skip_silence: bool,
     pub pause_fade: bool,
@@ -91,7 +95,7 @@ impl Default for Settings {
     fn default() -> Self {
         // A light bass lift: half the app's "Bass boost".
         let eq = [3.0, 2.5, 2.0, 1.0, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0];
-        Self { autoplay: true, lyrics: true, sponsorblock: false, normalize: false, equalizer: false, eq, no_clip: true, mono: false, balance: 0, crossfeed: 0, speed: 1.0, keep_pitch: true, pitch: 0, reverb: 0, room: 0, skip_silence: false, pause_fade: true }
+        Self { autoplay: true, lyrics: true, queue_in_order: false, sponsorblock: false, normalize: false, equalizer: false, eq, no_clip: true, mono: false, balance: 0, crossfeed: 0, speed: 1.0, keep_pitch: true, pitch: 0, reverb: 0, room: 0, bass: 0, skip_silence: false, pause_fade: true }
     }
 }
 

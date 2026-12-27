@@ -34,11 +34,13 @@ pub struct Tempo {
     pitch: i32,
     reverb: u8,
     room: u8,
+    #[serde(default)]
+    bass: u8,
 }
 
 impl Default for Tempo {
     fn default() -> Self {
-        Self { speed: 1.0, keep_pitch: true, pitch: 0, reverb: 0, room: 0 }
+        Self { speed: 1.0, keep_pitch: true, pitch: 0, reverb: 0, room: 0, bass: 0 }
     }
 }
 
@@ -60,14 +62,14 @@ impl Settings {
     fn sound(&self) -> Sound {
         Sound {
             eq: Eq { on: self.equalizer, gains: self.eq },
-            tempo: Tempo { speed: self.speed, keep_pitch: self.keep_pitch, pitch: self.pitch, reverb: self.reverb, room: self.room },
+            tempo: Tempo { speed: self.speed, keep_pitch: self.keep_pitch, pitch: self.pitch, reverb: self.reverb, room: self.room, bass: self.bass },
         }
     }
 
     fn set_sound(&mut self, Sound { eq, tempo }: Sound) {
         (self.equalizer, self.eq) = (eq.on, eq.gains);
         (self.speed, self.keep_pitch, self.pitch) = (tempo.speed, tempo.keep_pitch, tempo.pitch);
-        (self.reverb, self.room) = (tempo.reverb, tempo.room);
+        (self.reverb, self.room, self.bass) = (tempo.reverb, tempo.room, tempo.bass);
     }
 }
 
@@ -96,6 +98,7 @@ impl Saved {
             ((t.speed - 1.0).abs() > 0.001).then(|| format!("{}×", (t.speed * 100.0).round() / 100.0)),
             (t.pitch != 0).then(|| tr!("player-pitch-semitones", pitch = pitch, count = t.pitch.abs())),
             (t.reverb > 0).then(|| tr!("player-reverb-amount", percent = t.reverb)),
+            (t.bass > 0).then(|| format!("Bass {}%", t.bass)),
             Some(tr!("settings-remembered-eq", preset = preset)),
         ]
         .into_iter()
@@ -241,6 +244,7 @@ impl Player {
         let gains = sound.eq.gains.map(|g| g.clamp(-eq::MAX_DB, eq::MAX_DB));
         self.audio.set_eq(sound.eq.on, &gains, self.settings.no_clip, over);
         let tempo = self.heard(sound.tempo);
+        self.audio.set_bass(tempo.bass.min(100), over, anew);
         self.audio.set_reverb(tempo.reverb.min(100), RoomSize::ALL[usize::from(tempo.room).min(RoomSize::ALL.len() - 1)], over, anew);
         tempo.put_in(&self.audio.status.speed_arc());
     }

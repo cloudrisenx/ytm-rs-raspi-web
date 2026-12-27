@@ -13,8 +13,10 @@ mod web_auth;
 mod web_browser;
 mod web_covers;
 mod web_devices;
+mod web_extra;
 mod web_jam;
 mod web_library;
+mod web_link;
 mod web_lyrics;
 mod web_playback;
 mod web_social;
@@ -109,6 +111,11 @@ enum Waiting {
     Saved,
     /// More of an artist's releases, by the artist's id and the place of the shelf.
     Releases(String, usize),
+    MoreHistory(String),
+    Likes(String),
+    Uploaded(String),
+    Wave(String),
+    NotInterested(String),
 }
 
 /// An artist's page as last opened, for the releases it loads later.
@@ -177,6 +184,8 @@ struct Player {
     playback: web_playback::State,
     library: web_library::State,
     social: web_social::State,
+    remote_link: web_link::State,
+    extra: web_extra::State,
     rest: Option<Rest>,
     releases: Vec<Releases>,
     sounds: web_sound::Sounds,
@@ -531,6 +540,7 @@ impl Player {
         self.library_state(&mut state);
         self.social_state(&mut state);
         self.sound_state(&mut state);
+        self.extra_state(&mut state);
         state["uploads"] = json!(self.backend.signed_in_now());
         state
     }
@@ -576,6 +586,7 @@ impl Player {
         let Some(response) = self.playback_resp(response) else { return };
         let Some(response) = self.library_resp(response) else { return };
         let Some(response) = self.social_resp(response) else { return };
+        let Some(response) = self.extra_resp(response) else { return };
         match response {
             Resp::Search(found) => {
                 self.match_local_found(&found);
@@ -702,16 +713,24 @@ impl Player {
                     self.answer(&want, 502, &json!({ "error": "The releases didn't load. Try again." }));
                 }
             }
-            Resp::History(page) => self.list(&Waiting::History, None, page.tracks),
+            Resp::History(page) => {
+                let more = page.continuation;
+                self.list_more(&Waiting::History, None, page.tracks, more);
+            }
             Resp::Lyrics { video_id, lyrics, .. } => self.lyrics_arrived(video_id, lyrics),
             Resp::LyricsExtras { video_id, source, target, extras, generation } => self.extras_arrived(video_id, source, target, extras, generation),
             Resp::Link { to, found, .. } => self.link_arrived(to, found),
-            Resp::Radio { tracks, ask, .. } => {
+            Resp::Radio { seed, tracks, chips, ask, .. } => {
+                if let Some((_, mix)) = self.extra.asked.take_if(|(asked, _)| *asked == ask) {
+                    return self.extra_mix(&mix, tracks);
+                }
                 let Some((_, advance)) = self.radio.filter(|(asked, _)| *asked == ask) else { return };
+                self.extra_chips(&seed, chips);
                 self.radio = None;
                 for track in tracks {
                     if !self.queue.items.iter().any(|t| t.id == track.id) {
                         self.remember(&track);
+                        self.extra.radio.insert(track.id.clone());
                         self.queue.items.push(track);
                     }
                 }
@@ -918,6 +937,7 @@ impl Player {
                 section["strapline"] = json!(shelf.strapline.as_ref().filter(|_| !shelf.own));
                 section["speed_dial"] = json!(shelf.speed_dial);
                 section["more_params"] = json!(shelf.more.as_ref().filter(|m| m.id == ytm::LISTEN_AGAIN).and_then(|m| m.params.as_deref()));
+                self.extra_tokens(shelf, section);
             }
         }
         sections
@@ -949,10 +969,15 @@ impl Player {
 
     /// Songs a page asked for: playing one of them queues them all.
     fn list(&mut self, want: &Waiting, title: Option<String>, tracks: Vec<Track>) {
+        self.list_more(want, title, tracks, None);
+    }
+
+    /// As `list`, with the token of the songs that follow.
+    fn list_more(&mut self, want: &Waiting, title: Option<String>, tracks: Vec<Track>, continuation: Option<String>) {
         for track in &tracks {
             self.remember(track);
         }
-        let body = json!({ "title": title, "tracks": tracks.iter().map(song).collect::<Vec<_>>() });
+        let body = json!({ "title": title, "tracks": tracks.iter().map(song).collect::<Vec<_>>(), "continuation": continuation });
         (self.found, self.found_by) = (tracks, Vec::new());
         self.answer(want, 200, &body);
     }
@@ -965,7 +990,7 @@ impl Player {
     fn drop_old_requests(&mut self) {
         let (old, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting).into_iter().partition(|(want, asked, _)| {
             // A download on a slow line takes its time.
-            asked.elapsed() > Duration::from_secs(if matches!(want, Waiting::Download(_)) { 300 } else { 30 })
+            asked.elapsed() > Duration::from_secs(if matches!(want, Waiting::Download(_) | Waiting::Wave(_)) { 300 } else { 30 })
         });
         self.waiting = waiting;
         for (_, _, request) in old {
@@ -994,6 +1019,10 @@ impl Player {
             request
         };
         let mut request = request;
+        if get {
+            let Some(back) = self.extra_handle(request, path, query, &Value::Null) else { return };
+            request = back;
+        }
         if get && path == "/api/search" {
             let words = param("q");
             if words.is_empty() {
@@ -1090,6 +1119,9 @@ impl Player {
         }
         if get && path == "/api/local" {
             return reply(request, 200, &local_source::library());
+        }
+        if get && path == "/api/link" {
+            return self.link_api(request, None);
         }
         if get && path == "/api/sources" {
             return reply(request, 200, &web_sources::list());
@@ -1527,6 +1559,11 @@ impl Player {
                 });
                 return;
             }
+            "/api/link" => return self.link_api(request, Some(&body)),
+            "/api/not_interested" | "/api/radio/chip" | "/api/dns" => {
+                let Some(back) = self.extra_handle(request, path, query, &body) else { return };
+                return reply(back, 404, &json!({ "error": "Not found." }));
+            }
             "/api/sources" => {
                 let id = body["id"].as_str().unwrap_or_default().to_owned();
                 let done = move |request, r: Result<(), String>| match r {
@@ -1660,7 +1697,8 @@ impl Player {
                 let added: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
                 // `next`: right after the playing song.
                 let end = self.queue.items.len();
-                let at = if body["next"] == true { (self.queue.at + 1).min(end) } else { end };
+                let at = if body["next"] == true { (self.queue.at + 1).min(end) } else { self.extra_add_at() };
+                self.extra.added.extend(added.iter().cloned());
                 self.queue.items.splice(at..at, tracks);
                 if end == 0 {
                     self.queue.jump(0);
@@ -1812,6 +1850,7 @@ pub fn main() -> anyhow::Result<()> {
 
     let dir = data_dir();
     std::fs::create_dir_all(&dir)?;
+    crate::dns::init(&dir);
     proxy::init(&dir);
     downloads::init(&dir, "", "", false, downloads::FileLyrics::Synced, downloads::FileFormat::Aac, false);
     listenbrainz::init(&dir);
@@ -1851,11 +1890,12 @@ pub fn main() -> anyhow::Result<()> {
     let library = web_library::State::load(&dir);
     let social = web_social::State::load(&dir);
     let devices = web_devices::State::load(&dir, wake.clone());
+    let remote_link = web_link::State::load(&dir, wake.clone());
     let backend = Backend::new(dir.clone(), resp_tx, audio.clone(), wake)?;
     let covers = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
     let http = proxy::http();
     let (bodies, bodies_rx) = crossbeam_channel::unbounded();
-    let mut player = Player { backend, audio, queue: PlayQueue::new(), found: Vec::new(), found_by: Vec::new(), known: Known::default(), art: web_covers::Covers::load(&dir), waiting: Vec::new(), bodies, loads: 0, generation: 0, paused: false, loading: false, ended: false, reopened: false, from: Duration::ZERO, error: None, dir, settings, radio: None, asks: 0, segments: None, dirty: false, saved_at: Instant::now(), epoch: 0, scrobbled: None, downloading: None, transfer, jam: Default::default(), lyrics, playback, library, social, rest: None, releases: Vec::new(), sounds, uploads: Default::default(), devices, browser: Default::default(), lastfm_pending: Default::default() };
+    let mut player = Player { backend, audio, queue: PlayQueue::new(), found: Vec::new(), found_by: Vec::new(), known: Known::default(), art: web_covers::Covers::load(&dir), waiting: Vec::new(), bodies, loads: 0, generation: 0, paused: false, loading: false, ended: false, reopened: false, from: Duration::ZERO, error: None, dir, settings, radio: None, asks: 0, segments: None, dirty: false, saved_at: Instant::now(), epoch: 0, scrobbled: None, downloading: None, transfer, jam: Default::default(), lyrics, playback, library, social, remote_link, extra: Default::default(), rest: None, releases: Vec::new(), sounds, uploads: Default::default(), devices, browser: Default::default(), lastfm_pending: Default::default() };
     player.apply_settings();
     player.playback_apply();
     player.devices_start();
@@ -1912,6 +1952,7 @@ pub fn main() -> anyhow::Result<()> {
         player.playback_tick();
         player.library_tick();
         player.social_tick();
+        player.link_tick();
         player.skip_segment();
         player.scrobble();
         player.save();

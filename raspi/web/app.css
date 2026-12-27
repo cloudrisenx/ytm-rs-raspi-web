@@ -1506,3 +1506,9 @@ body:has(#osk:not([hidden])) { padding-bottom: 320px; }
 }
 @keyframes menu-in { from { opacity: 0; transform: translateY(6px); } }
 
+.vibes { flex-wrap: wrap; gap: 8px; }
+.vibes > span { flex: 1 1 100%; }
+#wave { display: block; width: 100%; height: 36px; color: var(--accent, #fff); }
+#wave[hidden] { display: none; }
+#radio-chips { overflow-x: auto; flex-wrap: nowrap; }
+#radio-chips[hidden] { display: none; }

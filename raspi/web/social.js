@@ -171,6 +171,7 @@
     panel("Song info", "credits", (box, { credits }) => {
       const rows = [["Title", song.title], ["Artists", song.artists], ["Album", song.album], ["Length", song.duration && clock(song.duration)]];
       rows.push(...credits.map((c) => [c.role, c.names.join(", ")]));
+      uploadedOn(song.id, box);
       box.replaceChildren(...rows.filter(([, value]) => value).flatMap(([role, value]) => [node("p", "label", role), node("p", "", value)]));
       if (!credits.length) box.append(node("p", "hint", "YouTube Music has no credits for this one."));
     });

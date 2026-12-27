@@ -72,14 +72,14 @@
     </div>
     <form id="signin" hidden>
       <p class="hint">Sign in to see your playlists, liked songs and history.</p>
-      <p>Easiest: load the <b>raspi/extension</b> folder in Chrome (chrome://extensions, Developer mode, Load unpacked), then click it and Send to Pi. Or paste the YouTube cookie by hand.</p>
+      <p>Paste your YouTube cookie below. You only do this once.</p>
       <ol class="hint">
         <li>On a computer, open a private window and sign in at music.youtube.com.</li>
         <li>Press F12, open Network, reload, and click any request to music.youtube.com.</li>
         <li>Under Request headers, copy the whole value of <b>cookie</b>.</li>
         <li>Paste it here, then close the private window without signing out.</li>
       </ol>
-      <p class="hint">The cookie gives access to your account. Paste it only at home or over https.</p>
+      <p class="hint">The cookie gives access to your account. Paste it only at home or over https. Or skip the copying: load the raspi/extension folder in Chrome (chrome://extensions, Developer mode, Load unpacked), then click it and Send to Pi.</p>
       <textarea id="cookie" rows="4" aria-label="YouTube cookie" autocomplete="off" spellcheck="false" required></textarea>
       <button type="submit" class="pill">Sign in</button>
     </form>
@@ -115,6 +115,7 @@
     <h1 id="queue-title">Queue</h1>
     <div id="queue-box" class="queue-box">
       <label class="tick"><input type="checkbox" data-setting="autoplay">Autoplay similar songs</label>
+      <div id="radio-chips" class="chips" role="group" aria-label="Radio" hidden></div>
       <ul id="queue" class="songs"></ul>
       <p id="queue-empty" class="hint">Search for a song and tap it to start.</p>
       <div id="queue-picks" class="queue-picks" role="group" aria-label="Selected songs" hidden><b id="picks-count" aria-live="polite"></b><button type="button" class="round" id="picks-save" aria-label="Add to playlist" title="Add to playlist"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-listplus"/></svg></button><button type="button" class="round" id="picks-remove" aria-label="Remove from queue" title="Remove from queue"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-trash"/></svg></button><button type="button" class="round" id="picks-all" aria-label="Select all" title="Select all"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-checks"/></svg></button><button type="button" class="round" id="picks-done" aria-label="Done selecting" title="Done selecting"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-x"/></svg></button></div>
@@ -152,6 +153,8 @@
         <section class="set-cat" data-cat="playback" data-name="Playback" hidden>
           <fieldset class="card-set" data-wait disabled>
             <label class="switch"><span>Autoplay<small>Keep playing similar songs when the queue ends.</small></span><input type="checkbox" data-setting="autoplay"></label>
+            <label class="switch"><span>Keep the order of added songs<small>Add to queue plays right after the songs you added before, not at the end.</small></span><input type="checkbox" data-setting="queue_in_order"></label>
+            <label class="switch"><span>Waveform on the seek bar<small>The shape of the song above the bar, on this device. Measuring it takes the Pi a moment.</small></span><input type="checkbox" id="wave-on"></label>
           </fieldset>
           <h2>Between songs</h2>
           <fieldset class="card-set" id="p-between" data-wait disabled>
@@ -162,6 +165,8 @@
             <label class="field slide"><span>Speed</span><i aria-hidden="true">0.5×</i><input type="range" min="0.5" max="2" step="0.05" data-setting="speed" data-from="1"><i aria-hidden="true">2×</i><output data-out="speed"></output></label>
             <label class="switch"><span>Keep the pitch<small>Faster or slower without sounding higher or lower. Off, the pitch changes with the speed, like a record.</small></span><input type="checkbox" data-setting="keep_pitch"></label>
             <label class="field slide"><span>Transpose<small>Higher or lower by semitones, at the same speed. 12 is an octave. Stutters on a Pi 2: keep it at 0 there.</small></span><i aria-hidden="true">−12</i><input type="range" min="-12" max="12" step="1" data-setting="pitch"><i aria-hidden="true">+12</i><output data-out="pitch"></output></label>
+            <div class="set-line vibes"><span><b>Presets</b><small>Slowed, daycore, nightcore and sped up, in one press.</small></span><button type="button" class="pill quiet" data-vibe="slowed">Slowed</button><button type="button" class="pill quiet" data-vibe="daycore">Daycore</button><button type="button" class="pill quiet" data-vibe="nightcore">Nightcore</button><button type="button" class="pill quiet" data-vibe="spedup">Sped up</button><button type="button" class="pill quiet" data-vibe="normal">Normal</button></div>
+            <label class="field slide"><span>Bass boost<small>More low end. Only you hear it.</small></span><i aria-hidden="true">Off</i><input type="range" min="0" max="100" step="5" data-setting="bass"><i aria-hidden="true">100%</i><output data-out="bass"></output></label>
             <label class="field slide"><span>Reverb<small>Songs sound as if played in a room or a hall. Only you hear it: downloads don't get it.</small></span><i aria-hidden="true">Off</i><input type="range" min="0" max="100" step="5" data-setting="reverb"><i aria-hidden="true">100%</i><output data-out="reverb"></output></label>
             <label class="field">Room size<select data-setting="room"><option value="0">Room</option><option value="1">Hall</option><option value="2">Big hall</option></select></label>
             <label class="switch" hidden><span>Remember for this song<small></small></span><input type="checkbox" data-own></label>
@@ -238,6 +243,11 @@
         <section class="set-cat" data-cat="connections" data-name="Connections" hidden>
           <div class="card-set">
             <label class="switch"><span>Stream Deck<small>Let a Stream Deck plugin control playback, on port 26540 of the Pi. From another computer it needs an SSH tunnel (see raspi/README.md).</small></span><input type="checkbox" id="remote-on"></label>
+            <label class="switch"><span>Aeri Link<small>Let Aeri on a phone on this network see and control this player, and move music to and from it.</small></span><input type="checkbox" id="link-on"></label>
+            <div id="link-more" hidden>
+              <div class="set-line"><span><b>Paired phones</b><small id="link-state"></small></span><button type="button" id="link-pair" class="pill quiet">Pair phone</button></div>
+              <ul id="link-phones" class="sources"></ul>
+            </div>
             <div id="fm" hidden>
               <div class="set-line"><span><b>Last.fm</b><small id="fm-state">Scrobble what you play to your Last.fm profile.</small></span><button type="button" id="fm-connect" class="pill quiet" hidden>Connect</button><button type="button" id="fm-disconnect" class="pill quiet" hidden>Disconnect</button></div>
               <p id="fm-link" hidden><a class="pill" target="_blank" rel="noopener">Allow on Last.fm</a></p>
@@ -289,6 +299,10 @@
         <section class="set-cat" data-cat="advanced" data-name="Advanced" hidden>
           <h2>Network</h2>
           <div class="card-set" id="x-network"></div>
+          <div class="card-set">
+            <label class="field">DNS over HTTPS<select id="dns-mode"><option value="system">The Raspberry Pi's own</option><option value="cloudflare">Cloudflare</option><option value="google">Google</option><option value="custom">Custom</option></select><small id="dns-note">How the player looks up addresses. A change starts with the player's next start.</small></label>
+            <form id="dns-form" hidden><label class="field">DNS-over-HTTPS address<input id="dns-url" type="url" placeholder="https://" autocomplete="off" required></label><button type="submit" class="pill quiet">Save</button></form>
+          </div>
           <h2>Settings file</h2>
           <div class="card-set" id="x-file"></div>
           <h2>Storage</h2>
@@ -412,7 +426,7 @@
   </div>
   <div class="words big"><span class="name" id="title"></span><button type="button" class="by" id="artists"></button><span class="quality" id="now-quality" hidden></span></div>
   <div class="actions">
-    <button type="button" class="chip" id="like" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-like"/></svg>Like</button>
+    <button type="button" class="chip" id="like" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-like"/></svg><span id="like-count">Like</span></button>
     <button type="button" class="chip" id="dislike" aria-pressed="false">Dislike</button>
     <button type="button" class="chip" id="lyrics-toggle" aria-pressed="false">Lyrics</button>
     <button type="button" class="chip" id="now-queue">Queue</button>
@@ -420,6 +434,7 @@
     <button type="button" class="chip" id="more" aria-haspopup="dialog">More</button>
   </div>
   <p class="status" role="status"></p>
+  <canvas id="wave" aria-hidden="true" hidden></canvas>
   <input id="seek" type="range" min="0" max="1" step="1" value="0" aria-label="Song position">
   <div class="times"><span id="position">0:00</span><span id="duration">0:00</span></div>
   <div class="controls">

@@ -106,20 +106,8 @@ mod login {
         let _ = std::fs::remove_dir_all(profile_dir);
     }
 }
-// Aeri Link is left out; only its note of the saved sources is kept up, as src/sources.rs expects.
-mod aerilink {
-    pub fn drop_saved_sources(data_dir: &std::path::Path) -> anyhow::Result<()> {
-        if !data_dir.join("link.json").exists() {
-            return Ok(());
-        }
-        crate::vault::set("link-sources", data_dir, b"null")
-    }
-
-    #[cfg(test)]
-    pub fn saved_sources(data_dir: &std::path::Path) -> Option<serde_json::Value> {
-        serde_json::from_slice::<Option<_>>(&crate::vault::get("link-sources", data_dir)?).ok()?
-    }
-}
+#[allow(dead_code)] // what only the desktop's side of Aeri Link uses
+mod aerilink;
 mod ui {
     pub fn picking<T>(pick: impl FnOnce() -> T) -> T {
         pick()
