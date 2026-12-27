@@ -253,6 +253,7 @@ impl Player {
             lines: sung(l).map(|x| x.text.clone()).collect(),
             lang: l.language.clone(),
             target,
+            roman,
             translate,
             generation: lyr.generation + 1,
         };

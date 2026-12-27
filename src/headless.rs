@@ -16,6 +16,7 @@ mod hls;
 #[path = "../raspi/src/proxy.rs"]
 mod proxy;
 mod quality;
+mod recap;
 mod renderer;
 mod rtss;
 mod airplay;
@@ -35,6 +36,7 @@ mod cache;
 mod canvas;
 mod covers;
 mod deeplink;
+mod dns;
 mod destination;
 mod discord;
 mod elsewhere;
@@ -43,6 +45,7 @@ mod elsewhere;
 mod downloads;
 mod images;
 mod jam;
+mod japanese;
 mod innertube;
 mod jsc;
 mod heatmap;
@@ -87,6 +90,7 @@ mod tv;
 mod trim;
 mod update;
 mod video;
+mod waveform;
 mod webmusic;
 mod ytdlp;
 mod ytm;
@@ -100,6 +104,25 @@ mod player;
 mod login {
     pub fn forget(profile_dir: &std::path::Path) {
         let _ = std::fs::remove_dir_all(profile_dir);
+    }
+}
+// Aeri Link is left out; only its note of the saved sources is kept up, as src/sources.rs expects.
+mod aerilink {
+    pub fn drop_saved_sources(data_dir: &std::path::Path) -> anyhow::Result<()> {
+        if !data_dir.join("link.json").exists() {
+            return Ok(());
+        }
+        crate::vault::set("link-sources", data_dir, b"null")
+    }
+
+    #[cfg(test)]
+    pub fn saved_sources(data_dir: &std::path::Path) -> Option<serde_json::Value> {
+        serde_json::from_slice::<Option<_>>(&crate::vault::get("link-sources", data_dir)?).ok()?
+    }
+}
+mod ui {
+    pub fn picking<T>(pick: impl FnOnce() -> T) -> T {
+        pick()
     }
 }
 mod turnstile {

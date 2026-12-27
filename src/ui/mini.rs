@@ -567,6 +567,8 @@ pub struct Mini {
     /// The strip is showing.
     on: bool,
     pub pinned: bool,
+    /// The full window was last put above others (`sync_full_level`).
+    full_on_top: bool,
     /// A pinned mini player is on every desktop (macOS Space).
     #[cfg(any(target_os = "macos", windows))]
     pub all_spaces: bool,
@@ -698,6 +700,7 @@ impl Mini {
             full_ex_style: None,
             #[cfg(any(target_os = "macos", windows))]
             all_spaces: get("mini_all_spaces").is_none_or(|v| v == "1"),
+            full_on_top: false,
             pinned: get("mini_pinned").map_or(PINNED_BY_DEFAULT, |v| v == "1"),
             lyrics: get("mini_lyrics").is_some_and(|v| v == "1"),
             translation: get("mini_translation").is_some_and(|v| v == "1"),
@@ -1019,6 +1022,15 @@ impl Mini {
         ctx.layer_painter(layer).rect_filled(ctx.content_rect(), 0.0, base.gamma_multiply(1.0 - theme::ease_out(t)));
     }
 
+    /// While macOS leaves the other app in front, a click can't be the reason
+    /// focus came back. It shouldn't keep the window small on the next Cmd+Tab.
+    pub(super) fn clicks_activate(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.full_prevents_activation.is_none();
+        #[cfg(not(target_os = "macos"))]
+        true
+    }
+
     #[cfg(target_os = "macos")]
     pub(super) fn sync_click_activation(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         use objc2::runtime::NSObjectProtocol;
@@ -1094,6 +1106,25 @@ impl Mini {
         }
         self.switch = Some(Switch { to_mini, step, since: now, from: ctx.content_rect().size() });
         ctx.request_repaint();
+    }
+
+    /// Settings › Window › Keep the window on top, for the full window: the mini player has
+    /// its own pin. `ON_TOP` stays off, so Show desktop still minimizes the full window.
+    pub(super) fn sync_full_level(&mut self, ctx: &egui::Context, on_top: bool, in_tray: bool) {
+        // `resize` sets the level both ways, and leaves the full window at the normal one.
+        if self.active() || self.switch.is_some() {
+            self.full_on_top = false;
+            return;
+        }
+        // X11 window managers forget it for a hidden window: put there again once it's back.
+        if in_tray {
+            self.full_on_top &= !on_top;
+            return;
+        }
+        if self.full_on_top != on_top {
+            self.full_on_top = on_top;
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if on_top { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal }));
+        }
     }
 
     pub fn set_pinned(&mut self, ctx: &egui::Context, on: bool) {
@@ -1703,6 +1734,7 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
         let name = if liked { crate::tr!("ui-unlike") } else { crate::tr!("ui-like") };
         let lresp = named(lresp, name).on_hover_cursor(egui::CursorIcon::PointingHand);
         let gesture = super::ratings::like_gesture(ui, &lresp, (), liked, None);
+        super::ratings::likes_tip(&lresp, &t.id, None, gesture.hint);
         let lh = theme::anim_bool(&ctx, lresp.id.with("h"), lresp.hovered(), 0.15);
         let pop = theme::anim_bool(&ctx, ("liked", &t.id), liked, 0.3);
         ui.painter().circle_filled(lpos, 16.0, theme::glass(0.1 * lh));
@@ -2189,7 +2221,7 @@ fn pill_lyrics(app: &mut App, ui: &mut Ui, area: Rect, clip: Rect, now: f64) {
         return;
     }
     let translate = mini_translates(app, lyrics);
-    let (mut roman, trans) = super::nowplaying::decorations(app.show_roman, translate, app.lyric_prefs.target_for(lyrics.language.as_deref()), app.lyrics_extras.as_ref(), id, lyrics);
+    let (mut roman, trans) = super::nowplaying::decorations(app.romanize_lyrics(lyrics), translate, app.lyric_prefs.target_for(lyrics.language.as_deref()), app.lyrics_extras.as_ref(), id, lyrics);
     if translate {
         pill_lines(&mut roman, &trans);
     }
@@ -2207,7 +2239,7 @@ fn pill_lyrics(app: &mut App, ui: &mut Ui, area: Rect, clip: Rect, now: f64) {
         app.mini.pill_lyric_view.reset();
         app.mini.pill_lyric_h = 0.0;
     }
-    let target_h = if app.mini.pill_lyric_h > 0.0 { (app.mini.pill_lyric_h + 12.0).min(area.height()) } else { area.height() };
+    let target_h = if app.mini.pill_lyric_h > 0.0 { app.mini.pill_lyric_h.min(area.height()) } else { area.height() };
     let band_h = ui.ctx().animate_value_with_time(egui::Id::unique(("pill-lyric-band", key)), target_h, 0.2);
     let band = Rect::from_center_size(area.center(), vec2(area.width(), band_h));
     let mut line_ui = ui.new_child(egui::UiBuilder::new().max_rect(area));
@@ -2231,7 +2263,7 @@ fn pill_lyrics(app: &mut App, ui: &mut Ui, area: Rect, clip: Rect, now: f64) {
             deco_scale: 1.0,
             size: Some(13.0),
             anchor: Some(0.5),
-            padding: Some(0.0),
+            padding: Some(if app.mini.next_line { 0.0 } else { 6.0 }),
             // Light mode gets black ink instead of a dark backdrop behind the style's white.
             ink: theme::light().then_some(Color32::BLACK),
             follow: true,
@@ -2276,7 +2308,7 @@ fn card_lyrics(app: &mut App, ui: &mut Ui, area: Rect, open: f32, now: f64) {
         return message(ui, crate::tr!("player-lyrics-unsynced"));
     }
     let translate = mini_translates(app, lyrics);
-    let (roman, trans) = super::nowplaying::decorations(app.show_roman, translate, app.lyric_prefs.target_for(lyrics.language.as_deref()), app.lyrics_extras.as_ref(), id, lyrics);
+    let (roman, trans) = super::nowplaying::decorations(app.romanize_lyrics(lyrics), translate, app.lyric_prefs.target_for(lyrics.language.as_deref()), app.lyrics_extras.as_ref(), id, lyrics);
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -2581,6 +2613,7 @@ fn card_body(app: &mut App, ui: &mut Ui, cr: Rect, now: f64) {
         let name = if liked { crate::tr!("ui-unlike") } else { crate::tr!("ui-like") };
         let lresp = named(lresp, name).on_hover_cursor(egui::CursorIcon::PointingHand);
         let gesture = super::ratings::like_gesture(ui, &lresp, (), liked, None);
+        super::ratings::likes_tip(&lresp, &t.id, None, gesture.hint);
         let lh = theme::anim_bool(&ctx, lresp.id.with("h"), lresp.hovered(), 0.15);
         let pop = theme::anim_bool(&ctx, ("liked", &t.id), liked, 0.3);
         ui.painter().circle_filled(lpos, 16.0, theme::glass(0.1 * lh));

@@ -702,7 +702,7 @@ impl Player {
                     self.answer(&want, 502, &json!({ "error": "The releases didn't load. Try again." }));
                 }
             }
-            Resp::History(tracks) => self.list(&Waiting::History, None, tracks),
+            Resp::History(page) => self.list(&Waiting::History, None, page.tracks),
             Resp::Lyrics { video_id, lyrics, .. } => self.lyrics_arrived(video_id, lyrics),
             Resp::LyricsExtras { video_id, source, target, extras, generation } => self.extras_arrived(video_id, source, target, extras, generation),
             Resp::Link { to, found, .. } => self.link_arrived(to, found),
@@ -901,7 +901,7 @@ impl Player {
             Resp::LoadFailed { load, .. } => self.answer(&Waiting::Playlist(load), 502, &json!({ "error": "That list didn't load." })),
             Resp::PlayError { generation, msg, .. } if generation == self.generation => self.retry_or_fail(msg, self.from),
             Resp::Error(e) => self.fail_waiting(&e),
-            Resp::Offline => self.fail_waiting("No internet connection."),
+            Resp::Offline { .. } => self.fail_waiting("No internet connection."),
             _ => {}
         }
     }

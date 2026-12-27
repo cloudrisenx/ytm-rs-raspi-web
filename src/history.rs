@@ -256,8 +256,12 @@ impl History {
         let _ = self.tx.send(Msg::Clear);
     }
 
-    pub fn export(&self, path: PathBuf) {
-        let _ = self.tx.send(Msg::Export(path));
+    /// Writes every play kept to a file, asked from any thread (a file picker's).
+    pub fn exporter(&self) -> impl FnOnce(PathBuf) + Send + 'static {
+        let tx = self.tx.clone();
+        move |path| {
+            let _ = tx.send(Msg::Export(path));
+        }
     }
 
     /// The app closes: the play going on ends `Quit`, and the writer finishes (waited for
@@ -713,6 +717,7 @@ mod tests {
         assert!(!counts(29_000, Some(29_000)));
         assert!(!counts(239_000, None) && counts(240_000, None));
         assert!(skipped(10_000, "changed") && !skipped(10_000, "done") && !skipped(31_000, "changed"));
+        assert!(!skipped(10_000, End::Stopped.word()), "it went on to a phone, or nothing came after it");
     }
 
     #[test]

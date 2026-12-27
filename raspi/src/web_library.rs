@@ -145,7 +145,9 @@ fn clean(response: &mut Resp, out: &dyn Fn(&Track) -> bool) {
         }
         Resp::Collection { c, .. } => clean_list(&mut c.tracks, &mut c.set_ids, out),
         Resp::CollectionMore { tracks, set_ids, .. } => clean_list(tracks, set_ids, out),
-        Resp::History(tracks) | Resp::Uploads(tracks) | Resp::Radio { tracks, .. } => tracks.retain(|t| !out(t)),
+        Resp::Uploads(tracks) | Resp::Radio { tracks, .. } => tracks.retain(|t| !out(t)),
+        Resp::History(page) => page.tracks.retain(|t| !out(t)),
+        Resp::HistoryMore { tracks, .. } => tracks.retain(|t| !out(t)),
         Resp::Suggestions { batch: Some(batch), .. } => batch.tracks.retain(|t| !out(t)),
         _ => {}
     }
@@ -507,7 +509,7 @@ impl Player {
             }
             // Passed on too: it doesn't say whose request failed.
             Resp::Error(ref e) => self.library_fail(e),
-            Resp::Offline => self.library_fail("No internet connection."),
+            Resp::Offline { .. } => self.library_fail("No internet connection."),
             _ => {}
         }
         Some(response)
@@ -579,7 +581,7 @@ mod tests {
         clean(&mut more, &out);
         let Resp::CollectionMore { tracks, set_ids, .. } = more else { unreachable!() };
         assert_eq!((tracks.len(), tracks[0].id.as_str(), set_ids), (1, "b", vec![Some("2".to_owned())]));
-        let mut radio = Resp::Radio { seed: String::new(), tracks: vec![track("a", "UC1"), track("b", "UC2")], smart: true, ask: 0 };
+        let mut radio = Resp::Radio { seed: String::new(), tracks: vec![track("a", "UC1"), track("b", "UC2")], chips: Vec::new(), mix: None, smart: true, ask: 0 };
         clean(&mut radio, &out);
         assert!(matches!(radio, Resp::Radio { tracks, .. } if tracks.len() == 1));
     }

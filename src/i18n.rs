@@ -17,14 +17,14 @@ use std::sync::{Mutex, OnceLock};
 use fluent_templates::fluent_bundle::concurrent::FluentBundle;
 use fluent_templates::fluent_bundle::{FluentArgs, FluentResource, FluentValue};
 
-/// Every language's files, as written (see build.rs).
-static FILES: &[(&str, &[&str])] = include!(concat!(env!("OUT_DIR"), "/locales.rs"));
+/// Every language's percent translated, and its files as written (see build.rs).
+static FILES: &[(&str, u32, &[&str])] = include!(concat!(env!("OUT_DIR"), "/locales.rs"));
 
 /// `lang`'s messages, read the first time they're asked for. A run reads only its own
 /// language and English: each language read keeps over a megabyte.
 fn bundle(lang: &str) -> Option<&'static FluentBundle<FluentResource>> {
     static BUNDLES: [OnceLock<FluentBundle<FluentResource>>; FILES.len()] = [const { OnceLock::new() }; FILES.len()];
-    let i = FILES.iter().position(|(l, _)| *l == lang)?;
+    let i = FILES.iter().position(|(l, ..)| *l == lang)?;
     Some(BUNDLES[i].get_or_init(|| {
         let mut bundle = FluentBundle::new_concurrent(vec![lang.parse().unwrap_or_default()]);
         // The marks Fluent puts around a variable keep it in order in right-to-left text,
@@ -42,7 +42,7 @@ fn bundle(lang: &str) -> Option<&'static FluentBundle<FluentResource>> {
                 }.into()
             }).unwrap();
         }
-        for src in FILES[i].1 {
+        for src in FILES[i].2 {
             // A test checks every file reads cleanly; a mistake still keeps the messages around it.
             let resource = FluentResource::try_new((*src).to_owned()).unwrap_or_else(|(resource, _)| resource);
             let _ = bundle.add_resource(resource);
@@ -136,6 +136,26 @@ pub fn current() -> String {
 /// starts with a Latin name ("YouTube Premium …").
 pub fn rtl() -> bool {
     matches!(primary(), "ar" | "fa" | "he" | "ur" | "ps" | "sd" | "ug" | "ckb" | "dv" | "yi")
+}
+
+/// The app's own `text` in capitals, as this run's language writes them. Not for text that
+/// isn't the app's, such as an artist's name: "Linkin Park" has no dotted capitals in Turkish.
+pub fn upper(text: &str) -> String {
+    upper_in(primary(), text)
+}
+
+fn upper_in(language: &str, text: &str) -> String {
+    // Turkish has two letters: i is İ in capitals, and I is the capital of ı.
+    if language != "tr" {
+        return text.to_uppercase();
+    }
+    // The services' names in it aren't Turkish.
+    for name in ["Spotify", "YouTube Music"] {
+        if let Some((before, after)) = text.split_once(name) {
+            return format!("{}{}{}", upper_in(language, before), name.to_uppercase(), upper_in(language, after));
+        }
+    }
+    text.replace('i', "İ").to_uppercase()
 }
 
 /// `n`, written with a decimal point ("1.5", "1.2M"), with this run's language's decimal
@@ -270,9 +290,14 @@ fn choose(picked: Option<&str>, system: &[String]) -> &'static str {
 /// A language's own name for itself, for the picker. Found by its line in the files, so
 /// listing every language doesn't read them all.
 pub fn name(lang: &str) -> String {
-    let files = FILES.iter().find(|(l, _)| *l == lang).map_or(&[][..], |(_, files)| *files);
+    let files = FILES.iter().find(|(l, ..)| *l == lang).map_or(&[][..], |(.., files)| *files);
     files.iter().flat_map(|src| src.lines()).find_map(|line| line.strip_prefix("language-name ="))
         .map_or_else(|| lookup("en-US", "language-name", None), |name| name.trim().to_owned())
+}
+
+/// How much of the app `lang` has in its own words, in percent; the rest shows in English.
+pub fn translated(lang: &str) -> u32 {
+    FILES.iter().find(|(l, ..)| *l == lang).map_or(0, |(_, percent, _)| *percent)
 }
 
 /// The same name in the lyrics picker and the player's translation tooltip.
@@ -447,6 +472,18 @@ mod tests {
         }
     }
 
+    /// build.rs counts the messages by itself.
+    #[test]
+    fn percent_translated_is_of_the_english_messages() {
+        let english = defined_ids("en-US");
+        assert_eq!(translated("en-US"), 100);
+        for Language { locale, .. } in LANGUAGES {
+            let ids = defined_ids(locale);
+            let have = english.iter().filter(|id| ids.contains(id)).count();
+            assert_eq!(translated(locale) as usize, have * 100 / english.len(), "{locale}");
+        }
+    }
+
     #[test]
     fn the_language_is_the_picked_one_else_the_systems_else_english() {
         let sys = |s: &[&str]| s.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
@@ -519,6 +556,25 @@ mod tests {
         assert_eq!(decimal_in("en", "1.5"), "1.5");
         assert_eq!(decimal_in("ja", "1.5"), "1.5");
         assert_eq!(decimal_in("de", "12"), "12");
+    }
+
+    /// Turkish's own i in capitals, but not in the services' names; the rest as ever.
+    #[test]
+    fn capitals_are_the_languages_own() {
+        assert_eq!(upper_in("tr", "Oynatma listesi"), "OYNATMA LİSTESİ");
+        assert_eq!(upper_in("tr", "Şarkı"), "ŞARKI");
+        assert_eq!(upper_in("tr", "Spotify'de · 3"), "SPOTIFY'DE · 3");
+        assert_eq!(upper_in("tr", "YouTube Music'de doğru olanı seçin"), "YOUTUBE MUSIC'DE DOĞRU OLANI SEÇİN");
+        assert_eq!(upper_in("en", "Playlist"), "PLAYLIST");
+        assert_eq!(upper_in("de", "Schließen"), "SCHLIESSEN");
+    }
+
+    /// Recap hands over an hour of the 12-hour clock; Turkish writes the 24-hour one.
+    #[test]
+    fn turkish_hours_are_of_the_24_hour_clock() {
+        for (id, h, expected) in [("recap-hour-am", 12, "00:00"), ("recap-hour-am", 9, "09:00"), ("recap-hour-am", 10, "10:00"), ("recap-hour-pm", 12, "12:00"), ("recap-hour-pm", 1, "13:00"), ("recap-hour-pm", 11, "23:00")] {
+            assert_eq!(lookup("tr-TR", id, Some(&FluentArgs::from_iter([("h", arg(h))]))), expected);
+        }
     }
 
     #[test]
