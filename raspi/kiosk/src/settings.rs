@@ -500,7 +500,7 @@ pub fn page(category: &str, prefs: &Prefs, live: &Live) -> Page {
                 toggle("playback", playback, "smart_shuffle", "Smart shuffle", "While shuffling, songs like the one playing are mixed in, one after every three."),
                 sleep,
                 toggle("settings", settings, "queue_in_order", "Keep the order of added songs", "Add to queue plays right after the songs you added before, not at the end."),
-                row("Waveform on the seek bar", "The shape of the song above the bar, on this screen. Measuring it takes the Pi a moment.", vec![switch("Waveform on the seek bar", live.wave, Act::Send { path: "wave", body: json!({ "on": !live.wave }), ask: None })]),
+                row("Waveform on the seek bar", "The shape of the song above the bar, on this screen. Measuring it takes the Pi a moment. Lossless songs have none on a 32-bit Pi.", vec![switch("Waveform on the seek bar", live.wave, Act::Send { path: "wave", body: json!({ "on": !live.wave }), ask: None })]),
             ]));
             head(&mut blocks, "Between songs");
             let fades = playback["crossfade"] == true;

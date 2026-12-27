@@ -105,6 +105,8 @@ impl Player {
                     self.wait(Waiting::Uploaded(id.clone()), request, Req::UploadDate(id));
                 }
             }
+            // Measuring a lossless file takes so long on a 32-bit Pi that the sound breaks up.
+            ("/api/wave", true) if cfg!(target_arch = "arm") && self.audio.status.stream_info(self.generation).is_some_and(|i| i.codec.lossless()) => reply(request, 200, &json!({ "bars": [] })),
             ("/api/wave", true) => match self.queue.current().map(|t| t.id.clone()) {
                 Some(id) => {
                     let want = Waiting::Wave(id.clone());
