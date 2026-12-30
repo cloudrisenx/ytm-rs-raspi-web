@@ -253,8 +253,10 @@ impl Player {
             lines: sung(l).map(|x| x.text.clone()).collect(),
             lang: l.language.clone(),
             target,
+            fallback_target: None,
             roman,
             translate,
+            detect: true,
             generation: lyr.generation + 1,
         };
         self.lyrics.generation += 1;

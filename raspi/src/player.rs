@@ -718,7 +718,7 @@ impl Player {
                 self.list_more(&Waiting::History, None, page.tracks, more);
             }
             Resp::Lyrics { video_id, lyrics, .. } => self.lyrics_arrived(video_id, lyrics),
-            Resp::LyricsExtras { video_id, source, target, extras, generation } => self.extras_arrived(video_id, source, target, extras, generation),
+            Resp::LyricsExtras { video_id, source, asked_target, extras, generation, .. } => self.extras_arrived(video_id, source, asked_target, extras, generation),
             Resp::Link { to, found, .. } => self.link_arrived(to, found),
             Resp::Radio { seed, tracks, chips, ask, .. } => {
                 if let Some((_, mix)) = self.extra.asked.take_if(|(asked, _)| *asked == ask) {

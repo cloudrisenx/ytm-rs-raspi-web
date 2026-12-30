@@ -1374,6 +1374,8 @@ pub struct View {
     preview: Option<usize>,
     /// First and last of the lines the mini player's next-line view shows whole.
     shown: Option<(usize, usize)>,
+    /// Active line centred in the mini card when `shown` falls back to `None`.
+    soft_anchor: Option<usize>,
     last_t: f64,
     last_wall: f64,
     /// Whether the song was playing last frame: its time and the clock only agree if so.
@@ -1545,6 +1547,7 @@ impl View {
 
     pub fn resume(&mut self) {
         self.user_until = 0.0;
+        self.coast = 0.0;
     }
 
     /// CSS `text-shadow: 0 0 <blur>` for a laid-out text at `at`: the same Gaussian the
@@ -1720,13 +1723,16 @@ impl View {
             if time < b.start {
                 return None;
             }
-            let mut timed = b.words.iter().filter(|w| !w.line_synced && !w.bg).peekable();
+            let mut timed = row_words(&b.words).peekable();
             Some(if timed.peek().is_none() {
                 // At its end a line-synced line is on its last row, not one past it.
                 let text_h = b.height - pad * 2.0;
                 pad + (text_h * ((time - b.start) / b.dur.max(0.001)).clamp(0.0, 1.0) as f32).min((text_h - line_h).max(0.0))
             } else {
-                timed.filter(|w| w.start <= time).map(|w| w.pos.y).fold(pad, f32::max)
+                timed
+                    .filter(|w| w.start <= time)
+                    .max_by(|a, b| a.start.total_cmp(&b.start).then_with(|| a.bg.cmp(&b.bg).reverse()))
+                    .map_or(pad, |w| w.pos.y)
             })
         };
         // A line taller than the view pages down with the singing.
@@ -1738,6 +1744,22 @@ impl View {
         // so the row still being sung isn't scrolled out of it. A line that fits the
         // pill whole (two rows, say) stays whole instead, with no row half cut off.
         let follow_y = |i: usize| if fits(layout.blocks[i].height) { 0.0 } else { row_y(i, t, cfg.padding).unwrap_or(cfg.padding) };
+        // In the pill, a line taller than it pages through its rows: one row at a time normally,
+        // or a two-row sliding window (active row + next row) when next-line preview is on.
+        let follow_span = |i: usize| -> (f32, f32, f32) {
+            let b = &layout.blocks[i];
+            let y = follow_y(i);
+            let one_band = b.height.min(line_h + cfg.padding * 2.0);
+            if !f.own.next_line {
+                return (y, line_h, one_band);
+            }
+            let row = ((y - cfg.padding * 0.9999).max(0.0) / line_h).floor();
+            let y = if fits(b.height) { y } else { cfg.padding + row * line_h };
+            let max_two = (2.0 * line_h).min((view_h - 12.0 - cfg.padding * 2.0).max(line_h));
+            let rem = (b.height - cfg.padding - y).max(0.0);
+            let text_h = rem.min(max_two).max(line_h.min(rem));
+            (y, text_h, (text_h + cfg.padding * 2.0).min(b.height))
+        };
         // The pill follows the sung row so the active part stays in the middle of its
         // window; the bigger views keep the whole line centred.
         let follow_line = if f.own.follow { active.iter().copied().rev().find(|&i| layout.blocks[i].start <= scroll_time) } else { None };
@@ -1754,6 +1776,7 @@ impl View {
         }
         // Measure the rendered lines, including wrapped rows, romanization and translation.
         // What is being sung gets priority over the next line whenever they would clip.
+        let one_row_h = line_h + cfg.padding * 2.0;
         let shown = if f.own.next_line && !user && !credits_focused {
             active.iter().rev().copied().find(|&i| layout.blocks[i].start <= t).and_then(|i| {
                 let current = &layout.blocks[i];
@@ -1767,20 +1790,41 @@ impl View {
                 let next = layout.blocks.get(i + 1).is_some_and(|n| n.line.is_some() && !current.instrumental && !n.instrumental && n.start > t);
                 let last = if next { i + 1 } else { i };
                 // Everything, else as many of the sung lines as fit, else the latest and the next.
+                // If the next line wraps onto multiple rows and doesn't fit whole, fall back to
+                // previewing its first row so the preview stays consistent.
                 let sung = (first..i).filter(sung_on).map(|a| (a, i));
-                std::iter::once((first, last)).chain(sung).chain([(i, last)]).filter(|(a, b)| a < b).find_map(|(a, b)| {
+                let full_fit = std::iter::once((first, last)).chain(sung).chain([(i, last)]).filter(|(a, b)| a < b).find_map(|(a, b)| {
                     let height = layout.blocks[a..=b].iter().map(|b| b.height).sum::<f32>();
-                    (height + 12.0 <= view_h).then_some((a, b, height, (b > i).then_some(b)))
+                    (height + 12.0 <= view_h).then_some((a, b, height, (b > i).then_some((b, false))))
+                });
+                full_fit.or_else(|| {
+                    if !next {
+                        return None;
+                    }
+                    let next_b = &layout.blocks[i + 1];
+                    let preview_h = one_row_h.min(next_b.height);
+                    if preview_h >= next_b.height - 0.5 {
+                        return None;
+                    }
+                    let height = current.height + preview_h;
+                    (height + 12.0 <= view_h).then_some((i, i + 1, height, Some((i + 1, true))))
                 })
             })
         } else {
             None
         };
-        self.preview = shown.and_then(|(.., next)| next);
+        let preview_clipped = shown.and_then(|(.., p)| p).is_some_and(|(_, clipped)| clipped);
+        self.preview = shown.and_then(|(.., p)| p.map(|(idx, _)| idx));
         // The card can gain or lose room as its controls slide away mid-line.
         let lines = shown.map(|(a, b, ..)| (a, b));
         new_lyric |= self.shown != lines;
         self.shown = lines;
+        // When `shown` falls back to `None` in the mini card, recenter as soon as a
+        // later overlapping line actually starts singing (even if `early_scroll` had
+        // already added it to `last_scroll`).
+        let soft_anchor = (f.soft && shown.is_none()).then(|| active.iter().rev().copied().find(|&i| layout.blocks[i].start <= scroll_time)).flatten();
+        new_lyric |= self.soft_anchor != soft_anchor;
+        self.soft_anchor = soft_anchor;
         let pos = |i: usize| layout.pad_top + layout.blocks[i].top;
         let max_scroll = (layout.content_h - view_h).max(0.0);
         // The mini card gives the renderer just the line being sung: put it exactly in the
@@ -1831,15 +1875,28 @@ impl View {
                 pos(first) + (height - view_h) / 2.0
             } else if let Some(i) = follow_line {
                 // The pill: keep a line that fits in the middle whole, and a taller one's
-                // row being sung in the middle as the line rolls on.
-                if fits(h(i)) { pos(i) + h(i) / 2.0 - offset } else { pos(i) + follow_y(i) + line_h * 0.5 - offset }
+                // active span (one row, or two with next-line preview) in the middle.
+                if fits(h(i)) {
+                    pos(i) + h(i) / 2.0 - offset
+                } else {
+                    let (y, text_h, _) = follow_span(i);
+                    pos(i) + y + text_h * 0.5 - offset
+                }
             } else if f.soft && credits_focused && let Some(c) = credits {
                 // The mini card opens its band to the credits once the song is sung: centre them.
                 pos(c) + h(c) / 2.0 - offset
             } else if f.soft || f.own.anchor.is_some() {
                 // The mini card and the pill: centre the line being sung even when it is
                 // the first or last one, where the normal view stops at the lyrics' edge.
-                centre - offset
+                // In the card when `shown` is `None`, `active_h` is the last started active
+                // line's height (`soft_anchor`): centre on it so the clip band frames that
+                // line cleanly instead of straddling two lines or pairing a different line
+                // with its height.
+                if let Some(i) = soft_anchor {
+                    pos(i) + h(i) / 2.0 - offset
+                } else {
+                    centre - offset
+                }
             } else {
                 top.clamp(0.0, max_scroll)
             };
@@ -1888,7 +1945,7 @@ impl View {
         // taken above, and the lines stay put (centred credits past the end too).
         if wheel != 0.0 && !super::autoscroll::probing(ui.ctx()) {
             self.scroll_top = (self.scroll_top - wheel).clamp(0.0, max_scroll);
-            self.user_until = f.now + USER_SCROLL_RESUME;
+            self.user_until = f.now + if f.soft { 5.0 } else { USER_SCROLL_RESUME };
             self.scrolls.clear();
         }
         let user = f.now < self.user_until;
@@ -1919,7 +1976,7 @@ impl View {
         let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p));
 
         for o in &f.style.column_overlays {
-            super::shell::overlay_light(&painter, rect, o, f.accent);
+            super::shell::overlay_light(&painter, rect, o, [0.0, 0.0], f.accent);
         }
         // From here on, what `fade_edges` dims: the lines, not the overlays under them.
         let first_shape = ctx.graphics(|g| g.get(painter.layer_id()).map_or(ShapeIdx(0), |l| l.next_idx()));
@@ -2006,8 +2063,8 @@ impl View {
             let on = sung_now;
             if on {
                 // The pill shows a line that fits it whole; a taller one scrolls through
-                // its window row by row, showing the row being sung.
-                active_h = if f.own.follow && !fits(b.height) { b.height.min(line_h + cfg.padding * 2.0) } else { b.height };
+                // its window (one row, or two with next-line preview).
+                active_h = if f.own.follow && !fits(b.height) { follow_span(i).2 } else { b.height };
             }
             let (past_t, up_t) = if richsync { (&cfg.past, &cfg.upcoming) } else { (&cfg.past_lines, &cfg.upcoming_lines) };
             let is_past = match first_active {
@@ -2016,10 +2073,13 @@ impl View {
             };
             let line_timed = !richsync;
             let pre = cfg.pre_sharp > 0.0 && !on && t < b.start && t >= b.start - cfg.pre_sharp;
+            // With next-line preview on, keep a clear visual hierarchy:
+            // sung words (1.0) > unsung words on the current line >= 0.45 > next-line preview.
+            let active_unsung = if f.own.next_line { cfg.dim_alpha.max(0.45) } else { cfg.dim_alpha };
             let target = if on {
                 (if line_timed { cfg.active_op_lines } else { 1.0 }, 0.0)
             } else if self.preview == Some(i) {
-                (0.65, 0.0)
+                ((active_unsung * 0.55).clamp(0.20, 0.38), 0.0)
             } else if (hovered && cfg.hover_reveal) || pre {
                 (1.0, 0.0)
             } else if user || (cfg.panel_reveal && pointer.is_some_and(|p| rect.contains(p))) {
@@ -2080,6 +2140,7 @@ impl View {
                 // The preview already has reduced opacity. Dimming unsung words again
                 // would make the line nearly invisible on some themes.
                 _ if self.preview == Some(i) => 1.0,
+                _ if on && f.own.next_line => active_unsung,
                 _ if hovered && !on && cfg.hover_dim.is_some() => cfg.hover_dim.unwrap_or(cfg.dim_alpha),
                 _ if hovered && on && cfg.hover_unsung.is_some() => cfg.hover_unsung.unwrap_or(cfg.dim_alpha),
                 (Some(d), _) if user || hovered || (cfg.panel_reveal && pointer.is_some_and(|p| rect.contains(p))) => d,
@@ -2309,8 +2370,16 @@ impl View {
                         lit.glow = *c;
                     }
                     let tints = (b.colors.0, dim_tint);
-                    paint_words(&painter, &ctx, &cfg, &b.words, &b.groups, &xf, &lit, dim, opacity, tints, atlas, &mut glow_work, &mut word_scratch, (f.key, i, 0));
+                    let clip_preview = self.preview == Some(i) && preview_clipped;
+                    let row_limit = clip_preview.then(|| {
+                        let first_y = b.words.iter().filter(|w| !w.bg).map(|w| w.pos.y).fold(f32::INFINITY, f32::min);
+                        if first_y.is_finite() { first_y + 0.5 } else { f32::INFINITY }
+                    });
+                    paint_words(&painter, &ctx, &cfg, &b.words, &b.groups, &xf, &lit, dim, opacity, tints, atlas, &mut glow_work, &mut word_scratch, (f.key, i, 0), row_limit);
                     for (k, d) in b.decos.iter().enumerate() {
+                        if clip_preview {
+                            continue;
+                        }
                         let born = *self.deco_born.entry(d.id).or_insert(f.now);
                         let enter = ((f.now - born) / DECO_ENTRY).clamp(0.0, 1.0) as f32;
                         let e = DECO_EASE.at(enter);
@@ -2333,7 +2402,7 @@ impl View {
                         }
                         match &d.body {
                             DecoBody::Timed { words, groups } => {
-                                paint_words(&painter, &ctx, &cfg, words, groups, &dxf, &lit, dim, a, tints, atlas, &mut glow_work, &mut word_scratch, (f.key, i, k as u32 + 1));
+                                paint_words(&painter, &ctx, &cfg, words, groups, &dxf, &lit, dim, a, tints, atlas, &mut glow_work, &mut word_scratch, (f.key, i, k as u32 + 1), None);
                             }
                             DecoBody::Text(text, font) => {
                                 let g = ctx.fonts_mut(|fv| deco_galley(fv, text.clone(), font.clone(), d.wrap, b.align));
@@ -2623,6 +2692,13 @@ struct WordLook {
     glow: f32,
     /// Alpha of this word's `--blyrics-glow-color`.
     glow_alpha: f32,
+}
+
+/// The words that say which row of its line is being sung: its own, and the background vocals
+/// from its last word on. Ones sung over the line would have the view jump back and forth.
+fn row_words(words: &[Word]) -> impl Iterator<Item = &Word> {
+    let last = words.iter().filter(|w| !w.line_synced && !w.bg).map(|w| w.start).fold(f64::NEG_INFINITY, f64::max);
+    words.iter().filter(move |w| !w.line_synced && (!w.bg || w.start >= last))
 }
 
 fn word_look(w: &Word, lit: &LitState, cfg: &Cfg) -> WordLook {
@@ -2995,6 +3071,7 @@ fn paint_words(
     glow: &mut Vec<GlowJob>,
     scratch: &mut Vec<WordScratch>,
     key: (u64, usize, u32),
+    row_limit: Option<f32>,
 ) {
     let no_cut: [f32; 0] = [];
     let mut base = Mesh::with_texture(TextureId::default());
@@ -3002,6 +3079,11 @@ fn paint_words(
         scratch.resize_with(words.len(), || (Vec::new(), None));
     }
     for (wi, w) in words.iter().enumerate() {
+        if row_limit.is_some_and(|y| w.pos.y > y) {
+            scratch[wi].0.clear();
+            scratch[wi].1 = None;
+            continue;
+        }
         let gr = &groups[w.group];
         // Wobble: the group pops with its first word's timing (transform-origin: centre).
         let wob = if cfg.wobble && gr.wobbles && lit.live && lit.exit.is_none() {
@@ -3040,32 +3122,31 @@ fn paint_words(
     // may light. Its words still fill in turn through the normal sweep; the row it leaves
     // fades out instead of cutting.
     const ROW_FADE: f64 = 0.3;
-    let active_row = if lit.rows && key.2 == 0 && lit.exit.is_none() && lit.fill == Fill::Sweep {
-        words
-            .iter()
-            .filter(|w| !w.line_synced && !w.bg && w.start <= lit.t)
-            .max_by(|a, b| a.start.total_cmp(&b.start))
+    let row_t = lit.exit.map_or(lit.t, |(_, exit_t)| exit_t);
+    let active_row = if lit.rows && key.2 == 0 && lit.fill == Fill::Sweep {
+        row_words(words)
+            .filter(|w| w.start <= row_t)
+            .max_by(|a, b| a.start.total_cmp(&b.start).then_with(|| a.bg.cmp(&b.bg).reverse()))
             .map(|w| w.pos.y)
     } else {
         None
     };
     let next_start = active_row
+        .filter(|_| lit.exit.is_none())
         .map(|row| {
-            words.iter().filter(|w| !w.line_synced && !w.bg && (w.pos.y - row).abs() <= 0.5).map(|w| w.start).fold(f64::INFINITY, f64::min)
+            row_words(words).filter(|w| (w.pos.y - row).abs() <= 0.5).map(|w| w.start).fold(f64::INFINITY, f64::min)
         })
         .filter(|start| start.is_finite());
     for (wi, (w, (quads, wob))) in words.iter().zip(scratch.iter()).enumerate() {
+        if row_limit.is_some_and(|y| w.pos.y > y) {
+            continue;
+        }
         let wob = *wob;
         let look = word_look(w, lit, cfg);
-        // The pill's background vocals stay on the dim layer for the line's whole life.
-        // Gating only the sung rows left them briefly lit while their line exited, which
-        // showed up as a flash as the row scrolled up.
-        let look = if cfg.active_row && w.bg {
-            WordLook { opacity: 0.0, ..look }
-        } else if lit.rows && key.2 == 0 && lit.exit.is_none() && lit.fill == Fill::Sweep && !w.line_synced {
+        let look = if lit.rows && key.2 == 0 && lit.fill == Fill::Sweep && !w.line_synced {
             match active_row {
                 Some(row) if (w.pos.y - row).abs() <= 0.5 => look,
-                Some(row) if w.pos.y < row => {
+                Some(row) if lit.exit.is_none() && w.pos.y < row => {
                     // The row above was active until the next row's first word: fade it down.
                     let p = next_start.map_or(1.0, |start| ((lit.t - start) / ROW_FADE).clamp(0.0, 1.0)) as f32;
                     WordLook { opacity: look.opacity * (1.0 - p), ..look }
@@ -4171,8 +4252,14 @@ mod tests {
             Line { start: 2000, dur: 800, text: "hello".into(), parts: vec![part(2000, "hello")], ..Default::default() },
         ];
         let lyrics = Lyrics { lines, sync: Sync::Word, provider: Provider::BLyricsRich, language: None, songwriters: vec![], unison: None };
-        let extras = crate::translate::Extras { roman: vec![None, Some("ai tai".into()), Some("hello".into())], trans: vec![], lines_hash: 0 };
-        let extras = ("v".to_owned(), Provider::BLyricsRich.key().to_owned(), "en".to_owned(), extras);
+        let extras = crate::translate::Extras { roman: vec![None, Some("ai tai".into()), Some("hello".into())], trans: vec![], detected_lang: None, lines_hash: 0 };
+        let extras = super::super::LyricsExtras {
+            video_id: "v".to_owned(),
+            source: Provider::BLyricsRich.key().to_owned(),
+            asked_target: "en".to_owned(),
+            target: "en".to_owned(),
+            extras,
+        };
         let (roman, _) = super::super::nowplaying::decorations(true, false, "en", Some(&extras), "v", &lyrics);
         let displayed = |i: usize, only| main_line(&lyrics.lines[i], roman[i], only);
         assert!(displayed(0, false).is_none());
@@ -4556,7 +4643,8 @@ mod tests {
         assert!(seen[1].1 > seen[0].1);
         assert!((run(&pair, &[1.05])[0].0 - line_h).abs() < 0.5);
         pair.lines[1] = line(3000, 40);
-        assert!((run_with_preview(&pair, &[1.05], true)[0].0 - line_h).abs() < 0.5);
+        // A multi-row upcoming line still previews its first row beneath a single-row current line.
+        assert!((run_with_preview(&pair, &[1.05], true)[0].0 - 2.0 * line_h).abs() < 0.5);
         // The fewest words that wrap onto a second row with the fonts loaded: how many fit a
         // row depends on them, so it's found rather than assumed.
         let two_n = (2..40).find(|&n| run(&lyr(n), &[1.05])[0].0 > line_h * 1.5).expect("the pill never showed a two-row line whole");
@@ -4578,6 +4666,26 @@ mod tests {
         let seen = run(&long, &[1.05, 12.5]);
         assert!((seen[0].0 - line_h).abs() < 0.5, "a tall line should show a row at a time: {}", seen[0].0);
         assert!(seen[1].1 > seen[0].1 + line_h, "a tall line didn't roll on: {} → {}", seen[0].1, seen[1].1);
+
+        // Line-synced tall line with next-line preview on: the 2-row window must stay 2 rows
+        // tall across the whole second-to-last row rather than shrinking mid-row as `row_y`
+        // moves continuously, and only drop to 1 row once the last row is reached.
+        let mut line_sync = lyr(two_n * 2);
+        line_sync.sync = Sync::Line;
+        line_sync.lines[0].parts.clear();
+        let dur = line_sync.lines[0].dur as f64 / 1000.0;
+        let samples: Vec<f64> = (1..40).map(|k| 1.0 + dur * (k as f64 / 40.0)).collect();
+        let seen = run_with_preview(&line_sync, &samples, true);
+        let two_row_frames = seen.iter().filter(|&&(h, _)| (h - 2.0 * line_h).abs() < 0.5).count();
+        let one_row_frames = seen.iter().filter(|&&(h, _)| (h - line_h).abs() < 0.5).count();
+        assert!(two_row_frames > 0, "line-synced tall line never showed a 2-row window");
+        assert!(one_row_frames > 0, "line-synced tall line never reached its final 1-row window");
+        assert_eq!(
+            two_row_frames + one_row_frames,
+            seen.len(),
+            "line-synced tall line shrank to a fractional height mid-row: {:?}",
+            seen.iter().map(|&(h, _)| h).collect::<Vec<_>>()
+        );
     }
 
     /// The pill's line padding moves nothing it scrolls through: a line too tall for it turns
@@ -4641,6 +4749,44 @@ mod tests {
         }
     }
 
+    /// Background vocals after a tall line turn the pill to their own row. Ones sung over the
+    /// line don't: the pill stays with the line's words instead of jumping between the two.
+    #[test]
+    fn the_pill_turns_to_background_vocals_only_after_the_lines_own_words() {
+        let ctx = shot_ctx();
+        let style = crate::preset::pill_lyrics();
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(245.0, 54.0));
+        // The rows the pill turned to, one after another, with background words from `at` ms.
+        let rows = |at: i32| {
+            let word = |start: i32, text: String, bg: bool| Part { start, dur: 280, text, bg };
+            let mut parts: Vec<Part> = (0..40).map(|k| word(1000 + k * 300, format!("word{k} "), false)).collect();
+            parts.extend((0..4).map(|k| word(at + k * 300, format!("ooh{k} "), true)));
+            let text = parts.iter().map(|p| p.text.as_str()).collect::<String>().trim_end().to_owned();
+            let lyrics = Lyrics { lines: vec![Line { start: 1000, dur: 14_000, text, parts, ..Default::default() }], sync: Sync::Word, provider: crate::lyrics::Provider::BLyricsRich, language: None, songwriters: vec![], unison: None };
+            let own = Own { size: Some(13.0), anchor: Some(0.5), padding: Some(6.0), follow: true, active_row: true, next_line: false, ..Own::default() };
+            let mut view = View::default();
+            let mut turned: Vec<i32> = Vec::new();
+            for k in 0..14 * 60 {
+                let t = 1.0 + k as f64 / 60.0;
+                let input = egui::RawInput { time: Some(100.0 + t), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let f = Frame { lyrics: &lyrics, key: 1, roman: vec![None], trans: vec![None], roman_only: true, t: t - RICHSYNC_OFFSET, playing: true, now: 100.0 + t, rect, style, accent: Color32::RED, centered: false, own, fullscreen: false, glass_chip: None, quick_scroll: false, soft: false, copy_menu: false };
+                    view.show(ui, f);
+                });
+                out.textures_delta.clear();
+                if let Some((_, row)) = view.page
+                    && turned.last() != Some(&row)
+                {
+                    turned.push(row);
+                }
+            }
+            turned
+        };
+        let (after, over) = (rows(13_000), rows(3_000));
+        assert!(after.windows(2).all(|r| r[0] < r[1]) && over.windows(2).all(|r| r[0] < r[1]), "only ever down: {after:?}, {over:?}");
+        assert!(after.last() > over.last(), "their row is shown once the line's words are over: {after:?}, {over:?}");
+    }
+
     /// With the next line previewed, the mini card keeps an earlier line in view while it is
     /// still sung over the current one, before it makes room for the next.
     #[test]
@@ -4683,6 +4829,93 @@ mod tests {
         assert_eq!(at(song()[..2].to_vec(), 3.0, own, 3.5), (Some((0, 1)), None));
         // The pill follows the latest line.
         assert_eq!(at(song(), 3.0, Own { follow: true, ..own }, 3.5), (Some((1, 2)), Some(2)));
+    }
+
+    /// When overlapping lines in the mini card don't fit together (`shown` is `None`),
+    /// scroll centers on the active line alone so `active_h` frames it without slicing
+    /// the earlier line in half.
+    #[test]
+    fn overlapping_lines_that_do_not_fit_center_on_the_active_line() {
+        let ctx = shot_ctx();
+        let line = |start: i32, dur: i32, text: &str| Line { start, dur, text: text.into(), parts: vec![Part { start, dur, text: text.into(), bg: false }], ..Default::default() };
+        let style: &'static LyricStyle = Box::leak(Box::new(LyricStyle::default()));
+        let own = Own { size: Some(13.0), padding: Some(4.0), next_line: true, ..Own::default() };
+        let lyrics = Lyrics {
+            lines: vec![
+                line(1000, 6000, "The old neighborhood was so alive and full of light"),
+                line(3000, 4000, "And every kid on the whole damn street was gonna make it big"),
+                line(8000, 4000, "Now the neighborhood is cracked and torn"),
+            ],
+            sync: Sync::Word,
+            provider: crate::lyrics::Provider::BLyricsRich,
+            language: None,
+            songwriters: vec![],
+            unison: None,
+        };
+        // Short card area where even line 0 + a one-row preview of line 1 do not fit (`shown` stays `None`).
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(200.0, 76.0));
+        let mut view = View::default();
+        let run = |view: &mut View, t: f64, now: f64| {
+            let mut h = 0.0;
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let f = Frame { lyrics: &lyrics, key: 1, roman: vec![None; 3], trans: vec![None; 3], roman_only: false, t, playing: true, now, rect, style, accent: Color32::RED, centered: true, own, fullscreen: false, glass_chip: None, quick_scroll: false, soft: true, copy_menu: false };
+                h = view.show(ui, f).active_h;
+            });
+            out.textures_delta.clear();
+            h
+        };
+        // First open at t = 2.5 (inside `early_scroll` before line 1 starts at 3.0):
+        // `shown` is already `None`, so advancing to t = 3.5 must recenter via `soft_anchor`
+        // rather than staying stuck on line 0.
+        run(&mut view, 2.5, 100.0);
+        assert_eq!(view.shown, None);
+        let out_h = run(&mut view, 3.5, 101.0);
+        assert_eq!(view.shown, None);
+        let layout = view.layout.as_ref().unwrap();
+        let active_block = &layout.blocks[1];
+        assert!((out_h - active_block.height).abs() < 0.5);
+        // `scroll_top` puts the center of block 1 (not block 0 or their midpoint)
+        // at the center of `rect`.
+        let expected = layout.pad_top + active_block.top + active_block.height / 2.0 - rect.height() * 0.5;
+        assert!((view.scroll_top - expected).abs() < 1.0, "scroll_top {} != expected {}", view.scroll_top, expected);
+    }
+
+    /// When a short second overlapping line ends while the first line is still going,
+    /// opening the card (or seeking) centers on `soft_anchor` (the line whose height
+    /// `active_h` measures) rather than `anchor` (the earlier line).
+    #[test]
+    fn short_overlapping_line_ending_before_first_centers_on_soft_anchor() {
+        let ctx = shot_ctx();
+        let line = |start: i32, dur: i32, text: &str| Line { start, dur, text: text.into(), parts: vec![Part { start, dur, text: text.into(), bg: false }], ..Default::default() };
+        let style: &'static LyricStyle = Box::leak(Box::new(LyricStyle::default()));
+        let own = Own { size: Some(13.0), padding: Some(4.0), next_line: true, ..Own::default() };
+        let lyrics = Lyrics {
+            lines: vec![
+                line(1000, 8000, "The old neighborhood was so alive and full of light"),
+                line(3000, 1000, "Yeah"),
+            ],
+            sync: Sync::Word,
+            provider: crate::lyrics::Provider::BLyricsRich,
+            language: None,
+            songwriters: vec![],
+            unison: None,
+        };
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(200.0, 76.0));
+        let mut view = View::default();
+        let mut out_h = 0.0;
+        // Open at t = 5.0: line 1 ended at 4.0 while line 0 runs until 9.0, so both are
+        // active and `active_h` measures line 1.
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let f = Frame { lyrics: &lyrics, key: 1, roman: vec![None; 2], trans: vec![None; 2], roman_only: false, t: 5.0, playing: true, now: 100.0, rect, style, accent: Color32::RED, centered: true, own, fullscreen: false, glass_chip: None, quick_scroll: false, soft: true, copy_menu: false };
+            out_h = view.show(ui, f).active_h;
+        });
+        out.textures_delta.clear();
+        assert_eq!(view.shown, None);
+        let layout = view.layout.as_ref().unwrap();
+        let b1 = &layout.blocks[1];
+        assert!((out_h - b1.height).abs() < 0.5);
+        let expected = layout.pad_top + b1.top + b1.height / 2.0 - rect.height() * 0.5;
+        assert!((view.scroll_top - expected).abs() < 1.0, "scroll_top {} != expected {}", view.scroll_top, expected);
     }
 
     /// A finger on a touch screen scrolls the lyrics and a flick coasts on, while a tap on

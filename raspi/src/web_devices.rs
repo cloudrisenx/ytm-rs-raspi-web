@@ -364,8 +364,16 @@ impl Player {
         if !self.devices.remote.is_running() {
             return;
         }
-        for cmd in self.devices.remote.drain() {
-            self.remote_cmd(cmd);
+        for (cmd, back) in self.devices.remote.drain() {
+            // shortcut: a Stream Deck can't list or fill playlists here; the dashboard does that.
+            const NO_LISTS: Option<&str> = Some("playlist access is disabled");
+            match &cmd {
+                Cmd::GetPlaylists => back.send(crate::remote::playlists_json(&[], NO_LISTS)),
+                Cmd::AddToPlaylist { playlist_id, video_id } => {
+                    back.send(crate::remote::playlist_result_json(crate::remote::PlaylistStatus::Error, playlist_id, video_id.as_deref().unwrap_or_default(), NO_LISTS));
+                }
+                _ => self.remote_cmd(cmd),
+            }
         }
         let current = (!self.queue.items.is_empty()).then_some(self.queue.at);
         let up_next = self.devices.remote.up_next(self.queue.items.iter(), current);

@@ -47,6 +47,7 @@ mod images;
 mod jam;
 mod japanese;
 mod innertube;
+mod h264;
 mod jsc;
 mod heatmap;
 mod history;
