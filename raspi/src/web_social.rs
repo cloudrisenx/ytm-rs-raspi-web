@@ -338,6 +338,10 @@ impl Player {
         }
     }
 
+    pub(super) fn keeps_songs(&self) -> bool {
+        self.social.saved.audio_cache
+    }
+
     fn apply_audio_cache(&self) {
         let saved = &self.social.saved;
         self.backend.set_audio_cache(if saved.audio_cache { audio_cache::cap_bytes(saved.audio_cache_gb) } else { 0 });

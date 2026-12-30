@@ -7,6 +7,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 use tiny_http::{Method, Request};
 
+use super::play_queue::add_place;
 use super::web_api::song;
 use super::{Player, Waiting, rate_id, reply};
 use crate::backend::{Req, Resp};
@@ -67,11 +68,12 @@ impl Player {
         self.dirty = true;
     }
 
-    /// Where "Add to queue" puts songs: the end, or, keeping their order, after those already added.
+    /// Where "Add to queue" puts songs: the end (ahead of autoplay's), or, keeping their order, after those already added.
     pub(super) fn extra_add_at(&self) -> usize {
         let end = self.queue.items.len();
         if !self.settings.queue_in_order {
-            return end;
+            // shortcut: which songs a radio added isn't kept over a restart; then the end is the place.
+            return add_place(&self.queue.items, self.queue.at + 1, |t| self.extra.radio.contains(&t.id), |t| self.extra.added.contains(&t.id));
         }
         let mut at = (self.queue.at + 1).min(end);
         while at < end && self.extra.added.contains(&self.queue.items[at].id) {
@@ -95,6 +97,10 @@ impl Player {
                 let token = param("more");
                 self.wait(Waiting::MoreHistory(token.clone()), request, Req::HistoryMore(token));
             }
+            ("/api/plays", true) => match self.known.get(&rate_id(&param("id"))).cloned().filter(|t| !t.id.starts_with("local-")) {
+                Some(track) => self.wait(Waiting::Plays(track.id.clone()), request, Req::SongPlays(track)),
+                None => reply(request, 200, &json!({})),
+            },
             ("/api/likes" | "/api/uploaded", true) => {
                 let id = rate_id(&param("id"));
                 if id.is_empty() || id.starts_with("local-") {
@@ -195,6 +201,7 @@ impl Player {
                 let likes = info.ok().and_then(|i| i.likes);
                 self.answer(&Waiting::Likes(video_id), 200, &json!({ "likes": likes }));
             }
+            Resp::SongPlays { video_id, plays } => self.answer(&Waiting::Plays(video_id), 200, &json!({ "plays": plays })),
             Resp::UploadDate { video_id, day } => self.answer(&Waiting::Uploaded(video_id), 200, &json!({ "day": day })),
             Resp::Waveform { video_id, wave } => {
                 let bars = wave.ok().flatten().map(|w| w.bars(BARS)).unwrap_or_default();

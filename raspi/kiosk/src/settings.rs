@@ -491,15 +491,20 @@ pub fn page(category: &str, prefs: &Prefs, live: &Live) -> Page {
                 sleep.controls[0].0.title = "On".into();
             }
             let styles = playback["styles"].as_array().into_iter().flatten().map(|s| (s["name"].as_str().unwrap_or_default().to_owned(), playback["crossfade_style"] == s["key"], json!({ "crossfade_style": s["key"] }))).collect();
+            let every = (1..=10).map(|n| (if n == 1 { "Every song".to_owned() } else { format!("{n} songs") }, playback["smart_shuffle_every"] == n, json!({ "smart_shuffle_every": n }))).collect();
+            let mut every = pick("Mix one in after", "", "playback", every);
+            every.off = playback["smart_shuffle"] != true;
             // In the app's order (src/ui/pages.rs, settings_playback).
             blocks.push(Block::Set(vec![
                 toggle("settings", settings, "autoplay", "Autoplay", "Keep playing similar songs when the queue ends."),
                 toggle("playback", playback, "pick_up_queue", "Pick up the queue from other devices", "When nothing is playing here, bring in the queue you last played on your phone or elsewhere, paused. Needs Premium."),
                 toggle("playback", playback, "resume_on_start", "Resume playback when the player starts", "Play the last song on from where you left it."),
                 toggle("playback", playback, "shuffle_unplayed_albums", "Shuffle only unplayed album tracks", "When you shuffle during an album, only tracks that haven't started playing in this queue are shuffled next."),
-                toggle("playback", playback, "smart_shuffle", "Smart shuffle", "While shuffling, songs like the one playing are mixed in, one after every three."),
+                toggle("playback", playback, "smart_shuffle", "Smart shuffle", "While shuffling, songs like the one playing are mixed in."),
+                every,
+                choice("playback", playback, "shuffle_mode", "Shuffle", &[(json!("balanced"), "Balanced: an artist's songs apart"), (json!("random"), "True random")]),
                 sleep,
-                toggle("settings", settings, "queue_in_order", "Keep the order of added songs", "Add to queue plays right after the songs you added before, not at the end."),
+                toggle("settings", settings, "queue_in_order", "Keep the order of added songs", "Add to queue plays right after the songs you added before, not at the end. Off, they still go ahead of the songs autoplay picked."),
                 row("Waveform on the seek bar", "The shape of the song above the bar, on this screen. Measuring it takes the Pi a moment. Lossless songs have none on a 32-bit Pi.", vec![switch("Waveform on the seek bar", live.wave, Act::Send { path: "wave", body: json!({ "on": !live.wave }), ask: None })]),
             ]));
             head(&mut blocks, "Between songs");
@@ -714,6 +719,8 @@ pub fn page(category: &str, prefs: &Prefs, live: &Live) -> Page {
             let words = if lib["lyrics"] == "" { json!("synced") } else { lib["lyrics"].clone() };
             let mut opus = toggle("libsettings", lib, "opus_only", "Opus only", "With Opus, skip a song that has none instead of saving AAC");
             opus.off = format != "opus";
+            let mut ogg = toggle("libsettings", lib, "opus_as_ogg", "Save Opus as .ogg", "The same sound under a name more players know. Songs downloaded already keep theirs.");
+            ogg.off = format != "opus";
             let mut artist = toggle("libsettings", lib, "per_artist", "Put albums in a folder for their artist", "With the setting above on, an album's folder goes inside one named after its artist. Albums downloaded already stay where they are.");
             artist.off = lib["per_list"] != true;
             blocks.push(Block::Set(vec![
@@ -721,6 +728,7 @@ pub fn page(category: &str, prefs: &Prefs, live: &Live) -> Page {
                 toggle("libsettings", lib, "keep_playlists", "Keep downloaded playlists synced", "Downloading a playlist also turns on Keep downloaded, so songs added to it later are downloaded too."),
                 choice("libsettings", &json!({ "format": format }), "format", "File format", &[(json!("aac"), "AAC (.m4a)"), (json!("opus"), "Opus"), (json!("mp3"), "MP3 (converting is very slow on a Pi 2)")]),
                 opus,
+                ogg,
                 choice("libsettings", &json!({ "lyrics": words }), "lyrics", "Lyrics in the file", &[(json!("synced"), "Synced"), (json!("plain"), "Plain"), (json!("off"), "Off")]),
                 toggle("libsettings", lib, "per_list", "Folder per album and playlist", ""),
                 artist,
@@ -840,6 +848,17 @@ fn connections(blocks: &mut Vec<Block>, account: &Value, outputs: &Value, source
         let question = format!("Disconnect {title}?");
         let off = user.map(|_| button("Disconnect", path, json!({ "disconnect": true }), Some([&question, "What you play is no longer sent there.", "Disconnect"])));
         list.push(row(title, &hint, off.into_iter().collect()));
+    }
+    let discord = &account["discord"];
+    if !discord.is_null() {
+        let user = discord["name"].as_str();
+        let hint = discord["error"].as_str().map(str::to_owned).unwrap_or_else(|| user.map_or_else(|| "Not connected. Connect it on your phone or computer.".to_owned(), |u| format!("Connected as {u}.")));
+        let off = user.map(|_| button("Disconnect", "discord", json!({ "disconnect": true }), Some(["Disconnect Discord?", "Your profile no longer shows what you play.", "Disconnect"])));
+        list.push(row("Discord", &hint, off.into_iter().collect()));
+        if user.is_some() {
+            list.push(toggle("discord", discord, "presence", "Rich Presence", "Show the song on your profile, as “Listening to Music RasPi”"));
+            list.push(toggle("discord", discord, "when_paused", "Show when paused", ""));
+        }
     }
     blocks.push(Block::Set(list));
     let own: Vec<Item> = sources["sources"].as_array().into_iter().flatten().map(|s| {
@@ -976,11 +995,12 @@ mod tests {
     #[test]
     fn a_connection_is_only_turned_off_and_only_after_a_question() {
         let mut blocks = Vec::new();
-        let account = json!({ "listenbrainz": "me", "lastfm": null, "lastfm_available": true });
+        let account = json!({ "listenbrainz": "me", "lastfm": null, "lastfm_available": true, "discord": { "name": null } });
         connections(&mut blocks, &account, &json!({ "remote": true }), &json!({ "sources": [{ "id": "a", "name": "A", "enabled": true }] }), &json!({ "account": { "state": "in" } }), &json!({ "sync": { "links": [{ "key": "k", "name": "L" }] } }));
         let items = || blocks.iter().filter_map(|b| if let Block::Set(items) = b { Some(items) } else { None }).flatten();
         assert!(items().flat_map(|i| &i.controls).all(|(_, act)| matches!(act, Act::Send { ask: Some(_), .. })));
         // Not connected: nothing to press.
         assert!(items().any(|i| i.title == "Last.fm" && i.controls.is_empty()));
+        assert!(items().any(|i| i.title == "Discord" && i.controls.is_empty()));
     }
 }

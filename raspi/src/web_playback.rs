@@ -21,8 +21,6 @@ use crate::model::Track;
 use crate::unix_secs;
 
 const CROSSFADE_MAX: u32 = 12;
-/// Smart shuffle: one mixed-in song after this many minus one of the queue's.
-const MIX_EVERY: usize = 3;
 const STEPS: [u32; 5] = [1, 2, 3, 5, 10];
 
 #[derive(Serialize, Deserialize)]
@@ -36,6 +34,10 @@ struct Saved {
     resume_on_start: bool,
     pick_up_queue: bool,
     smart_shuffle: bool,
+    /// One song is mixed in after this many of the queue's.
+    smart_shuffle_every: u32,
+    /// `balanced` keeps an artist's songs apart, `random` doesn't look.
+    shuffle_mode: String,
     shuffle_unplayed_albums: bool,
     log_volume: bool,
     volume_step: u32,
@@ -55,6 +57,8 @@ impl Default for Saved {
             resume_on_start: false,
             pick_up_queue: true,
             smart_shuffle: false,
+            smart_shuffle_every: 3,
+            shuffle_mode: "balanced".to_owned(),
             shuffle_unplayed_albums: false,
             log_volume: true,
             volume_step: 5,
@@ -77,6 +81,10 @@ impl Saved {
         }
         let mut new = Self::deserialize(&all).unwrap_or_default();
         new.crossfade_secs = new.crossfade_secs.clamp(1, CROSSFADE_MAX);
+        new.smart_shuffle_every = new.smart_shuffle_every.clamp(1, 10);
+        if !["balanced", "random"].contains(&new.shuffle_mode.as_str()) {
+            new.shuffle_mode = "balanced".to_owned();
+        }
         if !STEPS.contains(&new.volume_step) {
             new.volume_step = 5;
         }
@@ -135,6 +143,8 @@ pub struct State {
     /// Songs heard, for "shuffle only unplayed album tracks".
     played: HashSet<String>,
     checked: Option<Instant>,
+    /// The play and song last noted for the Cached tab.
+    kept_named: (u64, String),
     /// The song last picked up from another device, and how many were.
     picked_up: (u64, String),
 }
@@ -203,6 +213,25 @@ impl Player {
         }
         let song_of = (at.is_zero() && self.wants_song(track)).then(|| track.clone());
         (halt, song_of, None)
+    }
+
+    /// With played songs kept on disk, the one playing is noted by name, for the Cached tab: once a play.
+    fn name_kept_song(&mut self) {
+        if !self.keeps_songs() || !self.audio.status.started(self.generation) {
+            return;
+        }
+        let Some(track) = self.playing_track().cloned() else { return };
+        let key = (self.generation, track.id.clone());
+        if self.playback.kept_named != key {
+            self.playback.kept_named = key;
+            self.backend.name_kept_song(track);
+        }
+    }
+
+    /// What is heard: the queue's song, or the song version playing in a music video's place.
+    pub(super) fn playing_track(&self) -> Option<&Track> {
+        let version = self.playback.playing_as.as_ref().filter(|(generation, ..)| *generation == self.generation).map(|(.., song)| song);
+        version.or_else(|| self.queue.current())
     }
 
     fn next_generation(&mut self) -> u64 {
@@ -359,7 +388,14 @@ impl Player {
         heard.push(current);
         heard.append(&mut queue.items);
         queue.items = heard;
-        queue.shuffle_upcoming(random);
+        if self.playback.saved.shuffle_mode == "random" {
+            queue.shuffle_upcoming(random);
+        } else {
+            let artist = |t: &Track| t.artists.first().map_or_else(|| t.id.clone(), |a| a.name.to_lowercase());
+            let to_come = queue.items.split_off(queue.at + 1);
+            let last = queue.current().map(artist);
+            queue.items.extend(super::play_queue::spread(to_come, last.as_deref(), artist, random));
+        }
         self.smart_mix();
     }
 
@@ -377,7 +413,7 @@ impl Player {
         let mut have: HashSet<String> = self.queue.items.iter().map(|t| t.id.clone()).collect();
         let mut at = self.queue.at + 1;
         for track in tracks.into_iter().filter(|t| have.insert(t.id.clone())) {
-            at += MIX_EVERY - 1;
+            at += self.playback.saved.smart_shuffle_every as usize;
             if at > self.queue.items.len() {
                 break;
             }
@@ -540,6 +576,7 @@ impl Player {
         if !self.paused && !self.loading && !self.ended {
             self.playback.point.listened_at = unix_secs();
             self.playback.played.insert(id.clone());
+            self.name_kept_song();
             // Fetched ahead, so Next and a crossfade don't wait for YouTube.
             let next = self.queue.following(|t| self.skips(t)).map(|at| &self.queue.items[at]).filter(|t| t.id != self.playback.prefetched && self.playback.staged.is_none()).cloned();
             if let Some(next) = next {

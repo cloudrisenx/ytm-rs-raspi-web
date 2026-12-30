@@ -333,7 +333,7 @@ fn play_buttons() -> [Cell; 3] {
 
 /// The Library's name and its tabs. `podcasts`: the account shows them.
 pub fn library(tab: &str, podcasts: bool) -> Vec<Block> {
-    let tabs = [("playlists", "Playlists"), ("songs", "Songs"), ("liked", "Liked songs"), ("albums", "Albums"), ("artists", "Artists"), ("podcasts", "Podcasts"), ("history", "History"), ("uploads", "Uploads"), ("downloads", "Downloads")];
+    let tabs = [("playlists", "Playlists"), ("songs", "Songs"), ("liked", "Liked songs"), ("albums", "Albums"), ("artists", "Artists"), ("podcasts", "Podcasts"), ("history", "History"), ("uploads", "Uploads"), ("downloads", "Downloads"), ("cached", "Cached")];
     let tabs = tabs.into_iter().filter(|(name, _)| *name != "podcasts" || podcasts).map(|(name, label)| Cell { on: name == tab, ..cell("shelf", name, label) });
     vec![Block::Title("Library".into()), Block::Chips(tabs.collect())]
 }
@@ -366,7 +366,7 @@ pub fn waiting(kind: &str, id: &str, title: &str, chips: bool) -> Vec<Block> {
         "search" if id == "all" => vec![Block::Wait(&["top", "pills", "cards"])],
         "search" => vec![found(id), if id == "songs" { SONGS } else { cards }],
         // Under its tabs.
-        "library" if ["songs", "liked", "history", "uploads", "downloads"].contains(&id) => vec![Block::Wait(&["pair"]), SONGS],
+        "library" if ["songs", "liked", "history", "uploads", "downloads", "cached"].contains(&id) => vec![Block::Wait(&["pair"]), SONGS],
         "library" => vec![cards],
         "local" => vec![named("My files"), Block::Wait(&["line", "local", "local", "local"])],
         "playlist" | "album" => vec![Block::Wait(&["album"]), SONGS],
@@ -497,6 +497,9 @@ pub fn page(kind: &str, id: &str, title: &str, data: &Value) -> Page {
                 if id == "downloads" {
                     blocks.push(note(about));
                 }
+                if id == "cached" {
+                    blocks.push(note("Songs kept on this Pi as they played. The oldest make room for new ones."));
+                }
                 blocks.push(Block::Songs(tracks));
             } else {
                 let playlists = data["playlists"].as_array().is_some();
@@ -507,6 +510,7 @@ pub fn page(kind: &str, id: &str, title: &str, data: &Value) -> Page {
                     note(data["note"].as_str().unwrap_or(match id {
                         "playlists" => "No playlists yet.",
                         "uploads" => "No uploads yet.",
+                        "cached" => "Nothing kept yet. Turn on Keep played songs on disk in Settings, Advanced; songs you play then show here.",
                         "downloads" => "No downloads yet. Download a song from its \u{22ee} menu, or a whole album or playlist from its page.",
                         _ => "Nothing here yet.",
                     }))
@@ -1057,7 +1061,7 @@ mod tests {
         let list = json!({ "tracks": [{ "id": "1" }, { "id": "2" }], "more": 7 });
         let tab = |id: &str, data: &Value| shape(&page("library", id, "", data).rows(988.0));
         let p = page("library", "songs", "", &list);
-        assert_eq!((shape(&p.rows(988.0)), &p.more), (vec![(Kind::Title, 0), (Kind::Chips, 8), (Kind::Chips, 2), (Kind::Song, 1), (Kind::Song, 1)], &More::Playlist(7)));
+        assert_eq!((shape(&p.rows(988.0)), &p.more), (vec![(Kind::Title, 0), (Kind::Chips, 9), (Kind::Chips, 2), (Kind::Song, 1), (Kind::Song, 1)], &More::Playlist(7)));
         assert_eq!(tab("history", &list)[2], (Kind::Chips, 1));
         assert_eq!(tab("downloads", &list)[3], (Kind::Note, 0));
         assert_eq!(tab("downloads", &json!({ "tracks": [] }))[2..], [(Kind::Note, 0)]);

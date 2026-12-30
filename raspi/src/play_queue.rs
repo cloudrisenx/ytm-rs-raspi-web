@@ -85,6 +85,52 @@ impl<T> PlayQueue<T> {
     }
 }
 
+/// Where a song added to the queue goes: ahead of the first one a radio put there (`radio`),
+/// but after those `added` before.
+pub fn add_place<T>(items: &[T], from: usize, radio: impl Fn(&T) -> bool, added: impl Fn(&T) -> bool) -> usize {
+    let from = from.min(items.len());
+    let to_come = &items[from..];
+    let ahead = to_come.iter().position(|t| radio(t) && !added(t)).unwrap_or(to_come.len());
+    from + to_come.iter().rposition(added).map_or(ahead, |last| ahead.max(last + 1))
+}
+
+/// Mixes `songs` with each artist's spread out over the whole, so that two by one artist follow each
+/// other only where it can't be helped. `last` is the artist playing before them; `random` gives any number.
+pub fn spread<T>(songs: Vec<T>, last: Option<&str>, artist: impl Fn(&T) -> String, mut random: impl FnMut() -> usize) -> Vec<T> {
+    let mut part = || (random() % 10_000) as f64 / 10_000.0;
+    let mut artists: Vec<(String, Vec<(f64, T)>)> = Vec::new();
+    for song in songs {
+        let name = artist(&song);
+        let at = artists.iter().position(|(n, _)| *n == name).unwrap_or_else(|| {
+            artists.push((name, Vec::new()));
+            artists.len() - 1
+        });
+        artists[at].1.push((part(), song));
+    }
+    // Evenly spaced places for each artist's songs, from a random start; the latest is taken first below.
+    for (_, songs) in &mut artists {
+        songs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (n, start) = (songs.len() as f64, part());
+        for (i, song) in songs.iter_mut().enumerate() {
+            song.0 = (i as f64 + start) / n;
+        }
+        songs.reverse();
+    }
+    let mut last = last.map(str::to_owned);
+    let mut out = Vec::new();
+    loop {
+        let left: usize = artists.iter().map(|(_, s)| s.len()).sum();
+        let next = |i: &usize| artists[*i].1.last().map(|s| s.0);
+        let open = |i: &usize| next(i).is_some();
+        // One with more left than all the others can keep apart goes now, else the earliest place.
+        let crowded = (0..artists.len()).filter(open).find(|&i| artists[i].1.len() * 2 > left && Some(&artists[i].0) != last.as_ref());
+        let earliest = |same: bool| (0..artists.len()).filter(open).filter(|&i| same || Some(&artists[i].0) != last.as_ref()).min_by(|a, b| next(a).partial_cmp(&next(b)).unwrap());
+        let Some(at) = crowded.or_else(|| earliest(false)).or_else(|| earliest(true)) else { return out };
+        last = Some(artists[at].0.clone());
+        out.extend(artists[at].1.pop().map(|(_, song)| song));
+    }
+}
+
 /// Where to jump to from `position` when it is inside a segment (start, end), in seconds.
 /// One the song was opened inside of (`from`, a seek) was picked to be heard.
 pub fn skip_to(segments: &[(f64, f64)], position: f64, from: f64) -> Option<f64> {
@@ -112,6 +158,39 @@ mod tests {
     fn step(q: &mut PlayQueue<i32>, ahead: bool, skip: impl Fn(&i32) -> bool) -> bool {
         let to = if ahead { q.following(skip) } else { q.preceding(skip) };
         to.is_some_and(|at| q.jump(at))
+    }
+
+    #[test]
+    fn added_songs_go_ahead_of_the_radios() {
+        // 1-9 the listener's list, 10-19 a radio's, 20-29 added by hand.
+        let place = |q: &[i32], at: usize| add_place(q, at + 1, |s| (10..20).contains(s), |s| *s >= 20);
+        assert_eq!(place(&[1, 2, 10, 11], 0), 2);
+        assert_eq!(place(&[1, 2, 20, 10, 11], 0), 3);
+        assert_eq!(place(&[1, 10, 20, 11], 1), 3);
+        assert_eq!((place(&[1, 2], 0), place(&[1, 10], 1), place(&[], 0)), (2, 2, 0));
+        // One added before that sits after a radio song stays ahead.
+        assert_eq!(place(&[1, 10, 20, 11], 0), 3);
+    }
+
+    #[test]
+    fn a_spread_keeps_artists_apart() {
+        for seed in 1..200usize {
+            let mut n = seed;
+            let mut random = || {
+                n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+                n >> 8
+            };
+            // Five by one artist, and five others: only one order of places keeps the five apart.
+            let songs: Vec<i32> = (0..10).collect();
+            let artist = |s: &i32| if *s < 5 { "a".to_owned() } else { s.to_string() };
+            let out = spread(songs.clone(), None, artist, &mut random);
+            assert!(out.windows(2).all(|w| artist(&w[0]) != artist(&w[1])), "{out:?}");
+            let mut sorted = out;
+            sorted.sort();
+            assert_eq!(sorted, songs);
+            assert_ne!(artist(&spread(songs, Some("a"), artist, &mut random)[0]), "a");
+            assert_eq!(spread(vec![1, 2, 3], Some("a"), |_| "a".into(), &mut random).len(), 3);
+        }
     }
 
     #[test]

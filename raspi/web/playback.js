@@ -53,6 +53,11 @@
   ]);
   const left = node("p", "hint", "");
 
+  const [everyField, every] = choice("Mix one in after", Array.from({ length: 10 }, (_, i) => [i + 1, i ? i + 1 + " songs" : "Every song"]));
+  every.dataset.playback = "smart_shuffle_every";
+  const [modeField, mode] = choice("Shuffle", [["balanced", "Balanced"], ["random", "True random"]], "Balanced keeps songs by one artist apart. True random doesn't look at who plays.");
+  mode.dataset.playback = "shuffle_mode";
+
   const sleeping = node("div", "");
   sleeping.append(sleepField, left);
   // Among the player's own switches, in the app's order (src/ui/pages.rs, settings_playback and settings_sound).
@@ -61,7 +66,9 @@
     toggle("pick_up_queue", "Pick up the queue from other devices", "When nothing is playing here, bring in the queue you last played on your phone or elsewhere, paused. Needs Premium."),
     toggle("resume_on_start", "Resume playback when the player starts", "Play the last song on from where you left it."),
     toggle("shuffle_unplayed_albums", "Shuffle only unplayed album tracks", "When you shuffle during an album, only tracks that haven't started playing in this queue are shuffled next."),
-    toggle("smart_shuffle", "Smart shuffle", "While shuffling, songs like the one playing are mixed in, one after every three."),
+    toggle("smart_shuffle", "Smart shuffle", "While shuffling, songs like the one playing are mixed in."),
+    everyField,
+    modeField,
     sleeping,
   );
   const gapless = toggle("gapless", "Gapless playback", "Play consecutive songs without a pause between them, for albums and live sets that run together.");
@@ -83,6 +90,7 @@
       else input.value = value;
     }
     out.textContent = saved.crossfade_secs + " s";
+    everyField.hidden = !saved.smart_shuffle;
     for (const row of fades) row.hidden = !saved.crossfade;
     const off = gapless.querySelector("input");
     off.disabled = saved.crossfade;
@@ -96,7 +104,7 @@
     const key = input.dataset.playback;
     if (!key) return;
     let value = input.type === "checkbox" ? input.checked : input.value;
-    if (key === "crossfade_secs" || key === "volume_step") value = Number(value);
+    if (key === "crossfade_secs" || key === "volume_step" || key === "smart_shuffle_every") value = Number(value);
     try {
       fill(await api("playback", { [key]: value }));
     } catch (error) {
@@ -143,6 +151,25 @@
       const up = event.key === "ArrowUp" || event.key === "ArrowRight";
       if (up || event.key === "ArrowDown" || event.key === "ArrowLeft") move(event, up);
     });
+  }
+
+  // A phone's buttons do too; held down, on and on.
+  for (const [id, way] of [["volume-down", -1], ["volume-up", 1]]) {
+    let held;
+    const move = () => {
+      const slider = $("volume");
+      slider.value = Math.min(1, Math.max(0, Number(slider.value) + (way * step) / 100));
+      slider.dispatchEvent(new Event("input"));
+    };
+    const stop = () => clearInterval(held);
+    $(id).addEventListener("click", move);
+    $(id).addEventListener("pointerdown", () => {
+      stop();
+      const since = Date.now();
+      held = setInterval(() => Date.now() - since > 400 && move(), 150);
+    });
+    for (const end of ["pointerup", "pointercancel", "pointerleave", "contextmenu"]) $(id).addEventListener(end, stop);
+    $(id).addEventListener("contextmenu", (event) => event.preventDefault());
   }
 
   document.addEventListener("visibilitychange", () => {

@@ -266,6 +266,12 @@ body.loading .play-toggle:not(#cover-play) svg { opacity: 0; }
 .controls :is(.repeat, [data-send="shuffle"]) { color: var(--muted); }
 .controls .repeat.on, .controls [aria-pressed="true"] { color: var(--ink); }
 .volume { display: flex; align-items: center; gap: 12px; color: var(--muted); }
+.volume .round { display: none; flex: none; width: 44px; height: 44px; font-size: 24px; color: var(--ink); touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+/* A finger brushing the slider would jump to full volume: there the buttons move it, and it only shows where it is. */
+@media (hover: none) and (pointer: coarse) {
+  .volume .round { display: grid; place-items: center; }
+  #volume { pointer-events: none; }
+}
 
 h2 { font-size: 24px; line-height: 30px; margin: 26px 0 12px; }
 .shelf-head { display: flex; align-items: flex-start; gap: 8px; margin: 32px 0 18px; }

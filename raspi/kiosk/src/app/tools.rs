@@ -46,7 +46,7 @@ impl App {
             "library" if songs => {
                 let own = match place.id.as_str() {
                     "liked" => "Recently liked",
-                    "history" => "Recently played",
+                    "history" | "cached" => "Recently played",
                     "downloads" => "Newest first",
                     _ => "Recently added",
                 };

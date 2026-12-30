@@ -992,7 +992,7 @@ async function removeDownload(song) {
 
 async function account() {
   try {
-    const { channels, listenbrainz, lastfm, lastfm_available } = await api("account");
+    const { channels, listenbrainz, lastfm, lastfm_available, discord } = await api("account");
     outputs();
     $("fm-state").textContent = lastfm ? "Scrobbling what you play to " + lastfm + "’s profile." : "Scrobble what you play to your Last.fm profile.";
     // A build without an API key cannot use Last.fm: no row for it.
@@ -1000,6 +1000,15 @@ async function account() {
     $("fm-connect").hidden = Boolean(lastfm);
     $("fm-disconnect").hidden = !lastfm;
     if (lastfm) $("fm-link").hidden = true;
+    $("dc-state").textContent = discord.error || (discord.name ? "Connected as " + discord.name + "." : "Show what you play on your Discord profile.");
+    $("dc-connect").hidden = Boolean(discord.name);
+    $("dc-disconnect").hidden = $("dc-switches").hidden = !discord.name;
+    $("dc-link").hidden = !discord.code;
+    if (discord.code) {
+      $("dc-link").firstElementChild.href = discord.url;
+      $("dc-link").lastElementChild.textContent = discord.code;
+    }
+    for (const input of document.querySelectorAll("[data-discord]")) input.checked = discord[input.dataset.discord];
     $("channels").replaceChildren(...channels.map((channel, i) => new Option(channel.name, i, false, channel.current)));
     if (!channels.some((channel) => channel.current)) $("channels").selectedIndex = -1;
     $("channels").onchange = async () => {
@@ -2219,7 +2228,7 @@ async function library() {
 
 // Signed out, the side menu asks to sign in, but not beside the Library, which asks itself.
 function asks() {
-  $("side-ask").hidden = signedIn !== false || (!$("v-library").hidden && libTab !== "downloads");
+  $("side-ask").hidden = signedIn !== false || (!$("v-library").hidden && !["downloads", "cached"].includes(libTab));
 }
 $("side-signin").addEventListener("click", () => {
   libTab = "playlists";
@@ -2547,7 +2556,7 @@ async function outputs(change, force) {
 setInterval(() => {
   if (!document.hidden && !$("v-settings").hidden) {
     outputs();
-    if (!$("fm-link").hidden) account();
+    if (!$("fm-link").hidden || !$("dc-link").hidden) account();
   }
 }, 4000);
 
@@ -3372,6 +3381,18 @@ $("fm-connect").addEventListener("click", async () => {
 $("fm-disconnect").addEventListener("click", async () => {
   if (await send("lastfm", { disconnect: true })) account();
 });
+async function discord(body) {
+  say("");
+  try {
+    await api("discord", body);
+  } catch (error) {
+    say(error.message, 8000);
+  }
+  account();
+}
+$("dc-connect").addEventListener("click", () => discord({ connect: true }));
+$("dc-disconnect").addEventListener("click", () => discord({ disconnect: true }));
+for (const input of document.querySelectorAll("[data-discord]")) input.addEventListener("change", () => discord({ [input.dataset.discord]: input.checked }));
 // A phone's sheet follows the finger down and closes past 80px.
 let pull = null;
 $("menu").addEventListener("touchstart", (event) => {
@@ -4230,6 +4251,15 @@ async function uploadedOn(id, box) {
     if (day == null || state?.track?.id !== id || !box.isConnected) return;
     const date = new Date(day * 86400000).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
     box.append(node("p", "label", "Uploaded"), node("p", "", date));
+  } catch {}
+}
+
+// Song info: how often it was played, as YouTube Music counts.
+async function playsOf(id, box) {
+  try {
+    const { plays } = await api("plays?id=" + encodeURIComponent(id));
+    if (!plays || state?.track?.id !== id || !box.isConnected) return;
+    box.append(node("p", "label", "Plays"), node("p", "", String(plays)));
   } catch {}
 }
 

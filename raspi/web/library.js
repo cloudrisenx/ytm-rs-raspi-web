@@ -16,10 +16,11 @@
     history: ["history", "Recently played"],
     uploads: ["shelf?tab=uploads", "Recently added"],
     downloads: ["downloads", "Newest first"],
+    cached: ["cached", "Recently played"],
   };
   const tabs = el('<div class="chips" role="group" aria-label="Library"></div>');
   const shelfList = el('<ul class="songs" hidden></ul>');
-  for (const [name, label] of [["playlists", "Playlists"], ["songs", "Songs"], ["liked", "Liked songs"], ["albums", "Albums"], ["artists", "Artists"], ["podcasts", "Podcasts"], ["history", "History"], ["uploads", "Uploads"], ["downloads", "Downloads"]]) {
+  for (const [name, label] of [["playlists", "Playlists"], ["songs", "Songs"], ["liked", "Liked songs"], ["albums", "Albums"], ["artists", "Artists"], ["podcasts", "Podcasts"], ["history", "History"], ["uploads", "Uploads"], ["downloads", "Downloads"], ["cached", "Cached"]]) {
     const chip = action(label, () => {
       libTab = name;
       // No place of its own to go Back to, as in the app.
@@ -41,7 +42,11 @@
     pickUploads.value = "";
   });
   const uploadNote = node("p", "lib-note", "Or drop audio files anywhere on the window. MP3, M4A, FLAC, OGG and WMA.");
-  const note = node("p", "lib-note", "Songs saved on this Pi. They play from their files, so they work offline and without signing in.");
+  const notes = {
+    downloads: "Songs saved on this Pi. They play from their files, so they work offline and without signing in.",
+    cached: "Songs kept on this Pi as they played. The oldest make room for new ones.",
+  };
+  const note = node("p", "lib-note", "");
   $("signin").before(tabs);
   $("playlists-box").append(shelfList);
   $("playlists").before(head, pickUploads, uploadNote, note);
@@ -93,7 +98,7 @@
         }
       } else {
         const cards = own ? [] : data.items.map(cardItem);
-        shelfList.replaceChildren(...(cards.length ? cards : [node("li", "hint empty", libTab === "downloads" ? "No downloads yet. Download a song from its \u22ee menu, or a whole album or playlist from its page." : libTab === "uploads" ? "No uploads yet" : "Nothing here yet.")]));
+        shelfList.replaceChildren(...(cards.length ? cards : [node("li", "hint empty", libTab === "downloads" ? "No downloads yet. Download a song from its \u22ee menu, or a whole album or playlist from its page." : libTab === "cached" ? "Nothing kept yet. Turn on Keep played songs on disk in Settings, Advanced; songs you play then show here." : libTab === "uploads" ? "No uploads yet" : "Nothing here yet.")]));
         if (cards.length) {
           head.replaceChildren(cardSort(shelfList));
           sortCards(shelfList);
@@ -113,13 +118,14 @@
     stopPicking();
     for (const chip of tabs.children) chip.setAttribute("aria-pressed", String(chip.dataset.lib === libTab));
     const playlists = libTab === "playlists";
-    // Downloads are on the Pi; the rest is the account's.
+    // Downloads and kept songs are on the Pi; the rest is the account's.
     asks();
-    if (!signedIn && libTab !== "downloads") return face("signin");
+    if (!signedIn && !notes[libTab]) return face("signin");
     face("playlists-box");
     $("playlists").hidden = !playlists;
     shelfList.hidden = playlists;
-    note.hidden = libTab !== "downloads";
+    note.hidden = !notes[libTab];
+    note.textContent = notes[libTab] || "";
     const mayUpload = libTab === "uploads" && state?.uploads;
     uploadNote.hidden = !mayUpload || phone.matches;
     shelfList.replaceChildren();
@@ -253,7 +259,7 @@
       else input.value = value || input.options[0].value;
       if (input.dataset.lib === "restricted") input.disabled = !lib.hide_explicit;
       if (input.dataset.lib === "per_artist") input.disabled = !lib.per_list;
-      if (input.dataset.lib === "opus_only") input.disabled = lib.format !== "opus";
+      if (input.dataset.lib .startsWith("opus_")) input.disabled = lib.format !== "opus";
     }
     tabs.querySelector('[data-lib="podcasts"]').hidden = !lib.podcasts;
     if (!lib.podcasts && libTab === "podcasts") {

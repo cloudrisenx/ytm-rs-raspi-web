@@ -39,6 +39,8 @@ struct Saved {
     format: String,
     lyrics: String,
     opus_only: bool,
+    /// Opus downloads are named `.ogg`, for players that don't know `.opus`.
+    opus_as_ogg: bool,
     per_list: bool,
     per_artist: bool,
 }
@@ -98,6 +100,7 @@ fn apply_downloads(saved: &Saved) {
     downloads::set_format(FileFormat::from_key(&saved.format));
     // Retags the downloaded songs when it changes.
     downloads::set_file_lyrics(FileLyrics::from_key(&saved.lyrics));
+    downloads::set_opus_as_ogg(saved.opus_as_ogg);
     downloads::set_opus_only(saved.opus_only);
     downloads::set_per_list(saved.per_list);
     downloads::set_per_artist(saved.per_artist);
@@ -388,6 +391,7 @@ impl Player {
             ("download_liked", &mut saved.download_liked),
             ("keep_playlists", &mut saved.keep_playlists),
             ("opus_only", &mut saved.opus_only),
+            ("opus_as_ogg", &mut saved.opus_as_ogg),
             ("per_list", &mut saved.per_list),
             ("per_artist", &mut saved.per_artist),
         ] {

@@ -1120,7 +1120,7 @@ impl App {
             self.page = settings::together(&self.live.jam, &self.live.address, &self.live.name);
             return self.shown(place.y);
         }
-        if place.kind == "library" && place.id != "downloads" && self.signed_in == Some(false) {
+        if place.kind == "library" && !["downloads", "cached"].contains(&place.id.as_str()) && self.signed_in == Some(false) {
             self.page = pages::page("library", &place.id, "", &json!({ "podcasts": self.podcasts(), "note": format!("Your library shows here once you are signed in. {}", settings::sign_in_at(&self.live.address)) }));
             return self.shown(0.0);
         }
@@ -1143,7 +1143,7 @@ impl App {
                 "playlists" => "library".into(),
                 "songs" => "playlist?id=FEmusic_liked_videos".into(),
                 "liked" => "playlist?id=LM".into(),
-                "history" | "downloads" => place.id.clone(),
+                "history" | "downloads" | "cached" => place.id.clone(),
                 tab => format!("shelf?tab={}", enc(tab)),
             },
             "listenagain" => format!("listenagain?params={}", enc(&place.id)),
@@ -1683,7 +1683,7 @@ impl App {
                 self.load_pref("account", true);
                 self.open_page(true);
             }
-            "lastfm" | "listenbrainz" => self.load_pref("account", true),
+            "lastfm" | "listenbrainz" | "discord" => self.load_pref("account", true),
             "spotify/signout" => self.learn("spotify", data),
             "song_sound/forget" => self.learn("song_sounds", data),
             "hide_artist" | "hide_song" | "song_sound" | "playback/sleep" | "jam/start" | "jam/control" | "jam/leave" | "shuffle" => {
@@ -3205,7 +3205,7 @@ fn first_song(data: &Value) -> Option<&str> {
 /// Where the state of what `path` changes is asked.
 fn path_of(path: &'static str) -> &'static str {
     match path {
-        "channel" | "lastfm" | "listenbrainz" => "account",
+        "channel" | "lastfm" | "listenbrainz" | "discord" => "account",
         "spotify/signout" => "spotify",
         "playback/sleep" | "hide_artist" | "hide_song" | "song_sound" => "playback",
         "song_sound/forget" => "song_sounds",

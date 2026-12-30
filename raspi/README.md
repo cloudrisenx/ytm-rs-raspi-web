@@ -178,9 +178,10 @@ or add an access policy in front.
 - Songs and artists to hide, playlists that resume where they were left, and a sound of its own for a song.
 - Songs uploaded to your YouTube Music library (up to 300 MB each).
 - AirPlay and Chromecast speakers; remote control on port 26540.
+- What you play on your Discord profile, as "Listening to Music RasPi": Settings > Connections > Discord. It needs no Discord app on the Pi, but uses a part of Discord's API that isn't documented, so it can stop working.
 - Listen together, transfer and sync from Spotify, ListenBrainz, Last.fm, SponsorBlock.
 
-Not available without a screen: Discord, themes, the mini player, music videos, song
+Not available without a screen: themes, the mini player, music videos, song
 recognition, Sing and desktop notifications.
 
 ## Your own FLAC files (optional)
@@ -258,7 +259,7 @@ changed are copies in `raspi/src/`; see the next section.
 
 With a sound card that takes the song's own sample rate (a USB DAC opened as `hw:`), the player opens it at that rate (44.1, 48, 96 kHz ...) and in the deepest stereo whole-number format it lists, so the song is not resampled. Pick the card with the speaker button in the player bar (above the volume): the built-in jack is listed twice (through ALSA and direct), a USB card once, direct. A USB card behind ALSA's mixer (`dmix`) can fail to open and leave the player stuck, so it is not offered.
 
-Nothing in `src/` is changed for the Pi except the file `src/headless.rs` (the Pi's own entry point, not in upstream). The few core files the Pi needs changed are copies kept here, in [`src/`](src): `audio.rs` and `improve.rs` (the output rate and the card kept open), `backend.rs`, `downloads.rs`, `lastfm.rs`, `playlist_export.rs` and `proxy.rs` (small edits for a build without a screen). `src/headless.rs` points its `mod` lines at them with `#[path]`. After merging a newer ytm-rs, `diff src/audio.rs raspi/src/audio.rs` (and the same for each) shows what a copy changes; carry the upstream edits into the copy. All the differences are also saved in [`patches/pi-fork-core.patch`](patches/pi-fork-core.patch).
+Nothing in `src/` is changed for the Pi except the file `src/headless.rs` (the Pi's own entry point, not in upstream). The few core files the Pi needs changed are copies kept here, in [`src/`](src): `audio.rs` and `improve.rs` (the output rate and the card kept open), `backend.rs`, `downloads.rs`, `lastfm.rs`, `playlist_export.rs` and `proxy.rs` (small edits for a build without a screen), and `resample_tests.rs` (the tests of that `audio.rs`). `src/headless.rs` points its `mod` lines at them with `#[path]`. After merging a newer ytm-rs, `diff src/audio.rs raspi/src/audio.rs` (and the same for each) shows what a copy changes; carry the upstream edits into the copy. All the differences are also saved in [`patches/pi-fork-core.patch`](patches/pi-fork-core.patch).
 
 A USB card opened direct stays open while nothing plays (opened at start, and not let go after 30 seconds), streaming silence: many DACs hiss or hum through the speakers when the stream is closed. The cost is a little CPU and a card that never sleeps. The built-in jack and HDMI are let go as before.
 

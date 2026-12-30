@@ -13,6 +13,7 @@ mod web_auth;
 mod web_browser;
 mod web_covers;
 mod web_devices;
+mod web_discord;
 mod web_extra;
 mod web_jam;
 mod web_library;
@@ -114,6 +115,9 @@ enum Waiting {
     MoreHistory(String),
     Likes(String),
     Uploaded(String),
+    Plays(String),
+    /// The songs kept on disk as they played.
+    Cached,
     Wave(String),
     NotInterested(String),
 }
@@ -194,6 +198,7 @@ struct Player {
     browser: web_browser::Browser,
     /// A Last.fm sign-in waits for the listener to allow it.
     lastfm_pending: Arc<std::sync::atomic::AtomicBool>,
+    discord: web_discord::Discord,
 }
 
 impl Player {
@@ -308,7 +313,8 @@ impl Player {
     /// (ui/integrations.rs).
     fn scrobble(&mut self) {
         let (lastfm, brainz) = (lastfm::user().is_some(), listenbrainz::user().is_some());
-        if self.paused || self.loading || self.ended || !(lastfm || brainz) {
+        // A live stream has no end to be half through.
+        if self.paused || self.loading || self.ended || !(lastfm || brainz) || self.audio.status.is_live(self.generation) {
             return;
         }
         let Some(t) = self.queue.current() else { return };
@@ -753,6 +759,15 @@ impl Player {
                     }
                 }
             }
+            Resp::KeptSongs(mut tracks) => {
+                tracks.retain(|t| !self.library.hiding.by_artist(t));
+                for track in &tracks {
+                    self.remember(track);
+                }
+                let body = json!({ "title": "Cached", "tracks": tracks.iter().map(song).collect::<Vec<_>>() });
+                (self.found, self.found_by) = (tracks, Vec::new());
+                self.answer(&Waiting::Cached, 200, &body);
+            }
             Resp::Segments { video_id, segments } => self.segments = Some((video_id, segments)),
             // What `ask_rating` asked for. A click made meanwhile is newer, so it stays.
             Resp::SongRating { video_id, rating: Some(rating), .. } => {
@@ -903,7 +918,7 @@ impl Player {
             Resp::Channels(channels) => {
                 self.epoch = channels.epoch;
                 let list: Vec<Value> = channels.list.iter().map(|c| json!({ "name": c.name, "page_id": c.page_id, "current": c.page_id == channels.current })).collect();
-                let body = json!({ "signed_in": true, "listenbrainz": listenbrainz::user(), "lastfm": lastfm::user(), "lastfm_available": lastfm::available(), "channels": list });
+                let body = json!({ "signed_in": true, "listenbrainz": listenbrainz::user(), "lastfm": lastfm::user(), "lastfm_available": lastfm::available(), "discord": self.discord.state(), "channels": list });
                 self.answer(&Waiting::Channels, 200, &body);
             }
             Resp::SwitchedChannel { error, .. } => {
@@ -1142,7 +1157,7 @@ impl Player {
         }
         if get && path == "/api/account" {
             if !self.backend.signed_in_now() {
-                return reply(request, 200, &json!({ "signed_in": false, "listenbrainz": listenbrainz::user(), "lastfm": lastfm::user(), "lastfm_available": lastfm::available(), "channels": [] }));
+                return reply(request, 200, &json!({ "signed_in": false, "listenbrainz": listenbrainz::user(), "lastfm": lastfm::user(), "lastfm_available": lastfm::available(), "discord": self.discord.state(), "channels": [] }));
             }
             return self.wait(Waiting::Channels, request, Req::Channels);
         }
@@ -1155,6 +1170,13 @@ impl Player {
             let body = json!({ "title": "Downloads", "tracks": tracks.iter().map(song).collect::<Vec<_>>() });
             (self.found, self.found_by) = (tracks, Vec::new());
             return reply(request, 200, &body);
+        }
+        if get && path == "/api/cached" {
+            self.waiting.push((Waiting::Cached, Instant::now(), request));
+            return self.backend.list_kept_songs();
+        }
+        if get && path == "/api/discord" {
+            return reply(request, 200, &self.discord.state());
         }
         if get && path == "/api/spotify" {
             return reply(request, 200, &self.spotify());
@@ -1346,6 +1368,21 @@ impl Player {
                     reply(request, 200, &ask());
                 });
                 return;
+            }
+            "/api/discord" => {
+                return if body["connect"] == true {
+                    let discord = self.discord.clone();
+                    self.backend.spawn(async move {
+                        let (status, body) = discord.connect().await;
+                        reply(request, status, &body);
+                    });
+                } else {
+                    if body["disconnect"] == true {
+                        self.backend.spawn(self.discord.disconnect());
+                    }
+                    self.discord.set(&body);
+                    reply(request, 200, &self.discord.state());
+                };
             }
             "/api/lastfm" => {
                 if body["disconnect"] == true {
@@ -1842,14 +1879,21 @@ pub fn main() -> anyhow::Result<()> {
         }
         std::thread::spawn(|| loop {
             std::thread::sleep(Duration::from_secs(60));
-            // SAFETY: takes no pointers; glibc locks each heap while it trims it.
-            unsafe { libc::malloc_trim(0) };
+            crate::trim::heap();
         });
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,aeri_headless=info")).init();
 
     let dir = data_dir();
     std::fs::create_dir_all(&dir)?;
+    // The sign-ins, the history and the settings are only this user's. A folder picked by hand is left as it is.
+    #[cfg(unix)]
+    if std::env::var_os("YTM_DATA_DIR").is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)) {
+            log::warn!("couldn't keep {} from other users: {e}", dir.display());
+        }
+    }
     crate::dns::init(&dir);
     proxy::init(&dir);
     downloads::init(&dir, "", "", false, downloads::FileLyrics::Synced, downloads::FileFormat::Aac, false);
@@ -1892,10 +1936,12 @@ pub fn main() -> anyhow::Result<()> {
     let devices = web_devices::State::load(&dir, wake.clone());
     let remote_link = web_link::State::load(&dir, wake.clone());
     let backend = Backend::new(dir.clone(), resp_tx, audio.clone(), wake)?;
+    let discord = web_discord::Discord::load(&dir);
+    backend.spawn(discord.clone().run());
     let covers = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
     let http = proxy::http();
     let (bodies, bodies_rx) = crossbeam_channel::unbounded();
-    let mut player = Player { backend, audio, queue: PlayQueue::new(), found: Vec::new(), found_by: Vec::new(), known: Known::default(), art: web_covers::Covers::load(&dir), waiting: Vec::new(), bodies, loads: 0, generation: 0, paused: false, loading: false, ended: false, reopened: false, from: Duration::ZERO, error: None, dir, settings, radio: None, asks: 0, segments: None, dirty: false, saved_at: Instant::now(), epoch: 0, scrobbled: None, downloading: None, transfer, jam: Default::default(), lyrics, playback, library, social, remote_link, extra: Default::default(), rest: None, releases: Vec::new(), sounds, uploads: Default::default(), devices, browser: Default::default(), lastfm_pending: Default::default() };
+    let mut player = Player { backend, audio, queue: PlayQueue::new(), found: Vec::new(), found_by: Vec::new(), known: Known::default(), art: web_covers::Covers::load(&dir), waiting: Vec::new(), bodies, loads: 0, generation: 0, paused: false, loading: false, ended: false, reopened: false, from: Duration::ZERO, error: None, dir, settings, radio: None, asks: 0, segments: None, dirty: false, saved_at: Instant::now(), epoch: 0, scrobbled: None, downloading: None, transfer, jam: Default::default(), lyrics, playback, library, social, remote_link, extra: Default::default(), rest: None, releases: Vec::new(), sounds, uploads: Default::default(), devices, browser: Default::default(), lastfm_pending: Default::default(), discord };
     player.apply_settings();
     player.playback_apply();
     player.devices_start();
@@ -1955,12 +2001,15 @@ pub fn main() -> anyhow::Result<()> {
         player.link_tick();
         player.skip_segment();
         player.scrobble();
+        player.discord_tick();
         player.save();
         player.drop_old_requests();
         if END.load(Ordering::Relaxed) {
             player.saved_at = Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or(player.saved_at);
             player.save();
             player.art.save(&player.dir, true);
+            // Or the card stays on the profile for up to 20 minutes.
+            let _ = covers.block_on(async { tokio::time::timeout(Duration::from_secs(3), player.discord.clear()).await });
             return Ok(());
         }
     }
