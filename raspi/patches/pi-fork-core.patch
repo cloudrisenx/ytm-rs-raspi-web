@@ -1282,3 +1282,16 @@ index 4b78d81..cce3ead 100644
      mixer.add(queue);
      player.play();
  
+diff --git a/src/ytdlp.rs b/raspi/src/ytdlp.rs
+index a9f0690..313c628 100644
+--- a/src/ytdlp.rs
++++ b/raspi/src/ytdlp.rs
+@@ -34,6 +34,8 @@ const ASSET: &str = "yt-dlp_arm64.exe";
+ const ASSET: &str = "yt-dlp_macos";
+ #[cfg(all(unix, not(target_os = "macos")))]
+ const ASSET: &str = match (cfg!(target_env = "musl"), cfg!(target_arch = "aarch64")) {
++    // Pi fork: 32-bit ARM has no single-file build, so the Python one, run by the system's python3.
++    _ if cfg!(target_arch = "arm") => "yt-dlp",
+     (false, false) => "yt-dlp_linux",
+     (false, true) => "yt-dlp_linux_aarch64",
+     (true, false) => "yt-dlp_musllinux",

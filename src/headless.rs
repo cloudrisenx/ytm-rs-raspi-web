@@ -93,6 +93,7 @@ mod update;
 mod video;
 mod waveform;
 mod webmusic;
+#[path = "../raspi/src/ytdlp.rs"]
 mod ytdlp;
 mod ytm;
 mod vault;
