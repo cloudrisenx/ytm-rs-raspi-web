@@ -1902,6 +1902,17 @@ pub fn main() -> anyhow::Result<()> {
     drop(crate::sources::load(&dir)); // the saved list of sources, which playback reads
     i18n::init(None);
 
+    let (audio_tx, audio_rx) = crossbeam_channel::unbounded();
+    let audio = audio::spawn(1.0, true, destination::Destination::Local(None), audio_tx, || {});
+    // The service may run in real time (raspi/README.md), which every thread takes from the one
+    // that starts it. The sound has it by now; the rest gives it up, or saving a song or looking
+    // up lyrics holds the sound back.
+    #[cfg(target_os = "linux")]
+    // SAFETY: plain syscall on this thread with a valid parameter. Lowering needs no right.
+    unsafe {
+        libc::sched_setscheduler(0, libc::SCHED_OTHER, &libc::sched_param { sched_priority: 0 });
+    }
+
     local_source::start();
     web_upload::clear(&dir);
     let port: u16 = std::env::var("AERI_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8766);
@@ -1917,9 +1928,7 @@ pub fn main() -> anyhow::Result<()> {
         }
     })?;
 
-    let (audio_tx, audio_rx) = crossbeam_channel::unbounded();
     let (resp_tx, resp_rx) = crossbeam_channel::unbounded();
-    let audio = audio::spawn(1.0, true, destination::Destination::Local(None), audio_tx, || {});
     let settings = Settings::load(&dir);
     let sounds = web_sound::Sounds::load(&dir);
     let saved = web_api::load_state(&dir);

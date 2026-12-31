@@ -67,10 +67,14 @@ Replace `pi@PI-ADDRESS` with your Pi's user and address.
    ExecStart=/home/pi/aeri-headless
    Restart=always
    RestartSec=5
+   CPUSchedulingPolicy=rr
+   CPUSchedulingPriority=10
 
    [Install]
    WantedBy=multi-user.target
    ```
+
+   The two `CPUScheduling` lines let the sound go before everything else on the Pi. The rest of the player gives that priority up when it starts.
 
 4. Start it:
 
