@@ -1376,8 +1376,9 @@ fn slider_gain(status: &AudioStatus, v: f32) -> f32 {
     if status.log_volume.load(Ordering::Relaxed) { v.powi(3) } else { v }
 }
 
-/// An output with 145 ms of buffer (two periods), for a small board that underruns on less;
-/// more would make pause and volume feel late. The device's default format, else any
+/// An output with 300 ms of buffer (two periods), for a small board that underruns on less
+/// (145 ms, all some cards may take, did several times an hour on a Pi 2B); more would make
+/// pause and volume feel late. The device's default format, else any
 /// it takes at that rate. `None` leaves it to the usual opening.
 #[cfg(not(feature = "gui"))]
 fn open_deep_sink<E: FnMut(rodio::cpal::Error) + Send + Clone + 'static>(device: &rodio::cpal::Device, rate: u32, on_error: E) -> Option<MixerDeviceSink> {
@@ -1388,13 +1389,13 @@ fn open_deep_sink<E: FnMut(rodio::cpal::Error) + Send + Clone + 'static>(device:
     let mut configs: Vec<_> = std::iter::once(default).chain(others).filter(|c| c.sample_rate() == rate).collect();
     // Stereo before mono, whole numbers before floats (a card takes those without conversion).
     configs.sort_by_key(|c| (std::cmp::Reverse(c.channels().min(2)), c.sample_format().is_float(), std::cmp::Reverse(c.sample_format().sample_size())));
-    configs.into_iter().find_map(|config| {
+    configs.into_iter().flat_map(|config| [300, 145].map(|ms| (config, ms))).find_map(|(config, ms)| {
         let channels = std::num::NonZero::new(output_channels(config.channels()))?;
         DeviceSinkBuilder::from_device(device.clone())
             .ok()?
             .with_supported_config(&config)
             .with_channels(channels)
-            .with_buffer_size(rodio::cpal::BufferSize::Fixed(rate * 145 / 2000))
+            .with_buffer_size(rodio::cpal::BufferSize::Fixed(rate * ms / 2000))
             .with_error_callback(on_error.clone())
             .open_stream()
             .ok()
