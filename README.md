@@ -14,7 +14,7 @@
   <p>
     <a href="#features">Features</a> ·
     <a href="#screenshots">Screenshots</a> ·
-    <a href="https://github.com/cloudrisenx/ytm-rs-raspi-web/releases/latest">Download</a> ·
+    <a href="https://github.com/cloudrisenx/nada-pi/releases/latest">Download</a> ·
     <a href="#installation">Installation</a> ·
     <a href="#usage">Usage</a> ·
     <a href="#building-from-source">Build from source</a> ·
@@ -23,7 +23,7 @@
 </div>
 
 > [!NOTE]
-> **Music RasPi is now Nada Pi.** This project started as a fork of [ytm-rs (Aeri)](https://github.com/grapedjuice/ytm-rs) and has since gone its own way: a headless player with a web dashboard, a native TV kiosk, your own FLAC files and bit-perfect output. The new name and icon make clear that it is a separate project, so please report problems here, not to the Aeri authors. It is still built on their work and stays under GPL-3.0. File and service names (`aeri-headless`, `aeri`) are unchanged, so an installed Pi updates as before.
+> **Music RasPi is now Nada Pi.** The repository is now `cloudrisenx/nada-pi`; old links redirect here. This project started as a fork of [ytm-rs (Aeri)](https://github.com/grapedjuice/ytm-rs) and has since gone its own way: a headless player with a web dashboard, a native TV kiosk, your own FLAC files and bit-perfect output. The new name and icon make clear that it is a separate project, so please report problems here, not to the Aeri authors. It is still built on their work and stays under GPL-3.0. File and service names (`aeri-headless`, `aeri`) are unchanged, so an installed Pi updates as before.
 
 > [!IMPORTANT]
 > **Most of the code written for the Raspberry Pi in this fork was written by an AI coding agent.** It was directed, run and tried out on a Pi 2B+ by the person who keeps this fork. Not every part has been reviewed line by line, and not every feature has been tried with real accounts and devices. Read the code you rely on, and keep your own backups. The changes to ytm-rs's files are small and listed in [What this fork changes](#what-this-fork-changes).
@@ -153,7 +153,7 @@ The kiosk was drawing with the graphics chip, whose buffers may take some more. 
 
 ### Steps for 32-bit
 
-1. Download `aeri-headless-armv7.tar.xz` from the [latest release](https://github.com/cloudrisenx/ytm-rs-raspi-web/releases/latest) and unpack it with `tar -xf aeri-headless-armv7.tar.xz -C target` (make the `target` folder first), or [build it](#building-from-source) on your computer.
+1. Download `aeri-headless-armv7.tar.xz` from the [latest release](https://github.com/cloudrisenx/nada-pi/releases/latest) and unpack it with `tar -xf aeri-headless-armv7.tar.xz -C target` (make the `target` folder first), or [build it](#building-from-source) on your computer.
 2. Copy it to the Pi:
 
    ```sh
