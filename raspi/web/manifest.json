@@ -1,6 +1,6 @@
 {
-  "name": "Music RasPi",
-  "short_name": "Music RasPi",
+  "name": "Nada Pi",
+  "short_name": "Nada Pi",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

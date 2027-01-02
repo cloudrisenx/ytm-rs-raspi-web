@@ -363,7 +363,7 @@ function show(next) {
   $("mini").classList.toggle("idle", !track);
   for (const button of $("mini").querySelectorAll("#mini-seek, .mini-song button, #bar-time, .play-toggle, [data-send]:not(.repeat)")) button.disabled = !track;
   if (!track && $("now").open) $("now").close();
-  document.title = track && state.playing ? track.title + " - " + track.artists : "Music RasPi";
+  document.title = track && state.playing ? track.title + " - " + track.artists : "Nada Pi";
   if (track && changed) {
     swapCover($("cover"), largeCover(track.id));
     swapCover($("mini-cover"), cover(track.id));

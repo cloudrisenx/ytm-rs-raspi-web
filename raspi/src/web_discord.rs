@@ -22,7 +22,7 @@ use crate::{model, proxy, unix_ms, vault};
 const CLIENT_ID: &str = "1521756469433991299";
 const API: &str = "https://discord.com/api/v10";
 /// What the profile says is listened to.
-const NAME: &str = "Music RasPi";
+const NAME: &str = "Nada Pi";
 const VAULT: &str = "discord";
 /// Sent again this often, well before Discord drops it.
 const KEEP: Duration = Duration::from_secs(10 * 60);

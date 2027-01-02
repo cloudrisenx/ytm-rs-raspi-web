@@ -852,7 +852,7 @@ fn connections(blocks: &mut Vec<Block>, account: &Value, outputs: &Value, source
         let off = user.map(|_| button("Disconnect", "discord", json!({ "disconnect": true }), Some(["Disconnect Discord?", "Your profile no longer shows what you play.", "Disconnect"])));
         list.push(row("Discord", &hint, off.into_iter().collect()));
         if user.is_some() {
-            list.push(toggle("discord", discord, "presence", "Rich Presence", "Show the song on your profile, as “Listening to Music RasPi”"));
+            list.push(toggle("discord", discord, "presence", "Rich Presence", "Show the song on your profile, as “Listening to Nada Pi”"));
             list.push(toggle("discord", discord, "when_paused", "Show when paused", ""));
         }
     }

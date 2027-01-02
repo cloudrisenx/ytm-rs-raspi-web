@@ -1,4 +1,4 @@
-# Music RasPi on a Raspberry Pi, without a screen
+# Nada Pi on a Raspberry Pi, without a screen
 
 ytm-rs running on a Raspberry Pi: music plays from the 3.5 mm jack, a USB sound card or
 HDMI, and you control it from a web page on your phone or computer on the same network.
@@ -182,7 +182,7 @@ or add an access policy in front.
 - Songs and artists to hide, playlists that resume where they were left, and a sound of its own for a song.
 - Songs uploaded to your YouTube Music library (up to 300 MB each).
 - AirPlay and Chromecast speakers; remote control on port 26540.
-- What you play on your Discord profile, as "Listening to Music RasPi": Settings > Connections > Discord. It needs no Discord app on the Pi, but uses a part of Discord's API that isn't documented, so it can stop working.
+- What you play on your Discord profile, as "Listening to Nada Pi": Settings > Connections > Discord. It needs no Discord app on the Pi, but uses a part of Discord's API that isn't documented, so it can stop working.
 - Listen together, transfer and sync from Spotify, ListenBrainz, Last.fm, SponsorBlock.
 
 Not available without a screen: themes, the mini player, music videos, song

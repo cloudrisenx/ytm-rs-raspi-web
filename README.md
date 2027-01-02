@@ -1,6 +1,6 @@
 <div align="center">
-  <img src="raspi/web/icon.png" alt="Music RasPi icon" width="96">
-  <h1>Music RasPi</h1>
+  <img src="raspi/web/icon.png" alt="Nada Pi icon" width="96">
+  <h1>Nada Pi</h1>
   <p><strong>YouTube Music on a Raspberry Pi with no screen.</strong></p>
   <p>Music plays from the 3.5 mm jack, and you control it from a web page on your phone or computer. No desktop, no web browser playing in the background.</p>
   <p><strong>This is a fork of <a href="https://github.com/grapedjuice/ytm-rs">ytm-rs</a></strong> (now called Aeri), made for the Raspberry Pi. Some file names still use <code>aeri</code>.</p>
@@ -22,6 +22,9 @@
   </p>
 </div>
 
+> [!NOTE]
+> **Music RasPi is now Nada Pi.** This project started as a fork of [ytm-rs (Aeri)](https://github.com/grapedjuice/ytm-rs) and has since gone its own way: a headless player with a web dashboard, a native TV kiosk, your own FLAC files and bit-perfect output. The new name and icon make clear that it is a separate project, so please report problems here, not to the Aeri authors. It is still built on their work and stays under GPL-3.0. File and service names (`aeri-headless`, `aeri`) are unchanged, so an installed Pi updates as before.
+
 > [!IMPORTANT]
 > **Most of the code written for the Raspberry Pi in this fork was written by an AI coding agent.** It was directed, run and tried out on a Pi 2B+ by the person who keeps this fork. Not every part has been reviewed line by line, and not every feature has been tried with real accounts and devices. Read the code you rely on, and keep your own backups. The changes to ytm-rs's files are small and listed in [What this fork changes](#what-this-fork-changes).
 
@@ -29,11 +32,11 @@
   <img src="docs/screenshots/desktop-home.png" alt="Home in the web dashboard: mood filters, Quick picks, albums, the sidebar and the player bar" width="100%">
 </p>
 
-## Why Music RasPi
+## Why Nada Pi
 
-The desktop app draws its own window, so it needs a screen. Music RasPi keeps its player and serves the controls as a web page instead, so a small Pi beside your speakers is enough.
+The desktop app draws its own window, so it needs a screen. Nada Pi keeps its player and serves the controls as a web page instead, so a small Pi beside your speakers is enough.
 
-| | Music RasPi | ytm-rs desktop |
+| | Nada Pi | ytm-rs desktop |
 | --- | --- | --- |
 | Runs on | Raspberry Pi, no screen | Windows, macOS, Linux |
 | Controlled from | Any browser on your network | The app window |
@@ -49,7 +52,7 @@ The desktop app's own README is kept in [docs/README.ytm-rs.md](docs/README.ytm-
 
 ## Table of contents
 
-- [Why Music RasPi](#why-music-raspi)
+- [Why Nada Pi](#why-nada-pi)
 - [What this fork changes](#what-this-fork-changes)
 - [Features](#features)
 - [Screenshots](#screenshots)
@@ -201,7 +204,7 @@ Everything written for the Pi is in [raspi/](raspi/). The desktop app still buil
 - A sign-in cookie gives full access to the account. Send it only over your home network or https, and never share it.
 - Listen together uses the relay run by the developer of ytm-rs, which receives your name in the room, the queue and the play state, never audio or account details.
 - [Privacy](PRIVACY.md) lists the services ytm-rs talks to and why.
-- Music RasPi is an unofficial client. Changes to YouTube Music or other services can affect playback, sign-in or lyrics.
+- Nada Pi is an unofficial client. Changes to YouTube Music or other services can affect playback, sign-in or lyrics.
 
 ## Contributing
 
