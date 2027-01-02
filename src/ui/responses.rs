@@ -354,7 +354,10 @@ impl App {
                     && max_height == self.video_quality
                 {
                     let none = stream.is_none();
-                    *player = stream.map(|s| crate::video::Player::start(s, self.audio.status.clone(), self.backend.video_refresher(video_id, max_height), self.backend.visionos_hls_flag()));
+                    *player = stream.map(|s| {
+                        let refresh = self.backend.video_refresher(video_id, max_height, s.made_for.clone());
+                        crate::video::Player::start(s, self.audio.status.clone(), refresh, self.backend.visionos_hls_flag())
+                    });
                     if none {
                         // Not the picture from before a change of quality, frozen.
                         self.video_frame = None;

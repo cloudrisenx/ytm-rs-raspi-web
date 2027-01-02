@@ -926,7 +926,7 @@ index fe1e88d..ec2aa01 100644
  
  /// A better stream of the song playing as `generation` (`AudioCmd::Improve`), handed back
 diff --git a/src/backend.rs b/raspi/src/backend.rs
-index d714311..7d83624 100644
+index 2ce6ad1..a690f2c 100644
 --- a/src/backend.rs
 +++ b/raspi/src/backend.rs
 @@ -121,7 +121,7 @@ pub enum Req {
@@ -1105,8 +1105,8 @@ index d714311..7d83624 100644
          // (A source whose file of it stopped, or wasn't it, lately is passed over in `open_from_sources`.)
          let ask = ask.filter(|_| crate::sources::enabled());
          for place in places(ask.is_some(), self.audio_cache.load(Ordering::Relaxed) > 0) {
-@@ -4832,6 +4826,18 @@ impl Backend {
-         .await
+@@ -4843,6 +4837,18 @@ impl Backend {
+         Ok((stream, made_for))
      }
  
 +    /// Whether a Google account is signed in (headless.rs; the interface hears `Resp::LoggedIn`).
@@ -1124,7 +1124,7 @@ index d714311..7d83624 100644
      /// Webview profile used by the sign-in window.
      pub fn login_profile(&self) -> PathBuf {
          self.data_dir.join("webview")
-@@ -4989,10 +4995,25 @@ impl Backend {
+@@ -5000,10 +5006,25 @@ impl Backend {
      }
  }
  
@@ -1151,7 +1151,7 @@ index d714311..7d83624 100644
  }
  
  #[derive(Clone, Copy, Debug, PartialEq)]
-@@ -6721,34 +6742,6 @@ fn saved_lyrics_current(saved: &LyricsSet, age: Option<std::time::Duration>, net
+@@ -6773,34 +6794,6 @@ fn saved_lyrics_current(saved: &LyricsSet, age: Option<std::time::Duration>, net
          && (!netease_on || saved.sources.iter().any(|l| l.provider.is_netease()))
  }
  
@@ -1186,7 +1186,7 @@ index d714311..7d83624 100644
  #[cfg(test)]
  mod stream_settings_tests {
      use super::*;
-@@ -8501,7 +8494,7 @@ mod own_source_tests {
+@@ -8671,7 +8664,7 @@ mod own_source_tests {
          Song { title: "Blue Monday".into(), artists: vec!["New Order".into()], duration: secs }
      }
  
