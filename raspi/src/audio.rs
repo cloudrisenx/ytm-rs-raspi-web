@@ -4517,7 +4517,7 @@ mod tests {
     #[test]
     fn two_deep_periods_fit_the_buffer() {
         for rate in [44_100, 48_000, 88_200, 96_000] {
-            assert!([300, 145].iter().all(|&ms| deep_period(rate, ms) % 8 == 0), "{rate}");
+            assert!([300, 145].iter().all(|&ms| deep_period(rate, ms).is_multiple_of(8)), "{rate}");
         }
         assert_eq!(deep_period(44_100, 300), 6608);
     }
