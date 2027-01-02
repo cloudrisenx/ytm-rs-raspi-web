@@ -1395,11 +1395,18 @@ fn open_deep_sink<E: FnMut(rodio::cpal::Error) + Send + Clone + 'static>(device:
             .ok()?
             .with_supported_config(&config)
             .with_channels(channels)
-            .with_buffer_size(rodio::cpal::BufferSize::Fixed(rate * ms / 2000))
+            .with_buffer_size(rodio::cpal::BufferSize::Fixed(deep_period(rate, ms)))
             .with_error_callback(on_error.clone())
             .open_stream()
             .ok()
     })
+}
+
+/// Half of `ms` of sound, in whole blocks of 8 frames: the Pi's jack rounds a period to those but
+/// not the buffer, and two rounded-up periods don't fit in it (at 44.1 kHz), so nothing ever plays.
+#[cfg(not(feature = "gui"))]
+fn deep_period(rate: u32, ms: u32) -> u32 {
+    rate * ms / 2000 / 8 * 8
 }
 
 /// Pi fork: the rates (lowest, highest) the device takes as they are, without the system resampling.
@@ -4503,6 +4510,16 @@ mod tests {
             let _ = done.send((player.empty(), player.is_paused(), player.volume()));
         });
         assert_eq!(finished.recv_timeout(Duration::from_secs(2)).ok(), Some((true, true, 0.5)));
+    }
+
+    /// 6615 frames at 44.1 kHz became 6616 in a buffer of 13230 on a Pi 2B, and songs stayed silent.
+    #[cfg(not(feature = "gui"))]
+    #[test]
+    fn two_deep_periods_fit_the_buffer() {
+        for rate in [44_100, 48_000, 88_200, 96_000] {
+            assert!([300, 145].iter().all(|&ms| deep_period(rate, ms) % 8 == 0), "{rate}");
+        }
+        assert_eq!(deep_period(44_100, 300), 6608);
     }
 
     #[test]
