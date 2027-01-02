@@ -198,6 +198,8 @@ Make a `hires` folder in the Pi's home folder (`/home/pi/hires`), copy your FLAC
 
 **From a YouTube Music search.** When the song you play is also in your files (same title, same artist, length within a few seconds), the player uses your file, and the title, artist, cover and like stay YouTube Music's. The badge under the song ("FLAC · 24-bit · 96 kHz") shows what plays. Click it to open **Audio quality**: your file, YouTube Music in Opus, or YouTube Music in AAC. The song goes on from the same second. In a jam everyone hears YouTube Music's recording, so the choice is left out there.
 
+**Which source plays.** A song you pick plays from My files if it is there. If not, the player asks YouTube Music for Opus (48 kHz). If YouTube refuses that stream after its first 1 MiB, the player switches to AAC (44.1 kHz, over HLS) and keeps using AAC until the `aeri` service restarts. With Premium and high quality audio on, the signed-in player is still tried first.
+
 **Bit-perfect.** With a USB sound card as the output, a FLAC file plays straight to the card at the file's own sample rate (`direct.rs`, see "Direct output" below). Open the Audio output menu in the player bar: **Bit-perfect** turns off crossfeed, equalizer, reverb, speed and normalization (and brings your settings back when switched off). It is shown only while a lossless song plays.
 
 **Other sources.** Settings > Connections > Audio sources takes the address of any source: a server that answers three GETs with JSON, `{address}/manifest.json` (its name), `{address}/search?q=` (the tracks it has for "title artist") and `{address}/stream/{id}` (the audio file, or a DASH manifest of FLAC). The one for My files is `http://127.0.0.1:8770`. Plain `http` is only taken from this Pi and the home network. The details are at the top of `src/sources.rs`.
@@ -241,6 +243,7 @@ relay (`server/`), add `Environment=YTM_JAM_SERVER=wss://...` to the service.
 | The service stops right away | The password is shorter than 8 characters, or port 8766 is taken |
 | No sound | Pick the headphone jack in `sudo raspi-config` (System Options, Audio) |
 | The first song is slow to start | Wait a moment; the first song after a start takes longer |
+| A song keeps loading and there is no sound | Build again from the latest version, [copy it](#update) and restart `aeri` |
 
 ## License
 
