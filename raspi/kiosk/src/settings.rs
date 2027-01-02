@@ -321,8 +321,6 @@ pub struct Live {
     pub playing: String,
     /// The jam the player is in, or not.
     pub jam: Value,
-    /// The playing song is lossless: only then is there something to keep exact.
-    pub lossless: bool,
     /// The dashboard's address for a phone or a computer, if one is sure to work.
     pub address: String,
     /// Which photo of the account: another channel has another one.
@@ -588,9 +586,7 @@ pub fn page(category: &str, prefs: &Prefs, live: &Live) -> Page {
                     to.controls[0].0.title = missing_output(outputs).into();
                 }
                 let mut list = vec![to];
-                if live.lossless {
-                    list.push(row("Bit-perfect", BIT_PERFECT, vec![switch("Bit-perfect", bit_perfect(settings), Act::BitPerfect)]));
-                }
+                list.push(row("Bit-perfect", BIT_PERFECT, vec![switch("Bit-perfect", bit_perfect(settings), Act::BitPerfect)]));
                 list.push(toggle("outputs", outputs, "search", "Find speakers on your network", "Look for AirPlay and Chromecast speakers on your network, so the music can play on them."));
                 if !get("speaker").is_null() {
                     list.push(toggle("speaker", get("speaker"), "on", "Raspi as a speaker", "Show this Pi as an AirPlay speaker named “Raspi”. Sound from your computer plays on the selected output, and the Pi’s own player waits."));

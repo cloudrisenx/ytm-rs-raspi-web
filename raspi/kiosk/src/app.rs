@@ -2342,8 +2342,7 @@ impl App {
         let list = settings::outputs_list(data);
         let text = if ["failed", "unplugged"].iter().any(|s| data["state"] == *s) { data["error"].as_str().unwrap_or_default().to_owned() } else { String::new() };
         let mut lines: Vec<_> = list.into_iter().map(|(name, on, body)| (on, "", name, Act::Set("outputs", body))).collect();
-        // As on the web page: YouTube's songs are lossy, so there is nothing to keep exact.
-        let exact = self.prefs.get("settings").filter(|_| self.live.lossless).map(settings::bit_perfect);
+        let exact = self.prefs.get("settings").map(settings::bit_perfect);
         if let Some(on) = exact {
             lines.push((on, "", "Bit-perfect".into(), Act::BitPerfect));
         }
@@ -2665,7 +2664,6 @@ impl App {
                 self.say(social["notice"][1].as_str().unwrap_or_default());
             }
         }
-        let lossless = s["quality"]["lossless"] == true;
         if self.live.hidden != s["hidden_artists"] {
             let first = self.live.hidden.is_null();
             self.live.hidden = s["hidden_artists"].clone();
@@ -2696,8 +2694,8 @@ impl App {
             }
             self.redraw();
         }
-        if self.live.sleep != s["sleep"] || self.live.lossless != lossless {
-            (self.live.sleep, self.live.lossless) = (s["sleep"].clone(), lossless);
+        if self.live.sleep != s["sleep"] {
+            self.live.sleep = s["sleep"].clone();
             self.redraw();
         }
         // The HDMI cable came or went: the list of places for the sound has changed.

@@ -200,7 +200,7 @@ Make a `hires` folder in the Pi's home folder (`/home/pi/hires`), copy your FLAC
 
 **Which source plays.** A song you pick plays from My files if it is there. If not, the player asks YouTube Music for Opus (48 kHz). If YouTube refuses that stream after its first 1 MiB, the player gets a new visitor ID and the song goes on in Opus. If four new IDs in a row are refused too, it switches to AAC (44.1 kHz, over HLS) and keeps using AAC until the `aeri` service restarts. With Premium and high quality audio on, the signed-in player is still tried first.
 
-**Bit-perfect.** With a USB sound card as the output, a FLAC file plays straight to the card at the file's own sample rate (`direct.rs`, see "Direct output" below). Open the Audio output menu in the player bar: **Bit-perfect** turns off crossfeed, equalizer, reverb, speed and normalization (and brings your settings back when switched off). It is shown only while a lossless song plays.
+**Bit-perfect.** With a USB sound card as the output, a FLAC file plays straight to the card at the file's own sample rate (`direct.rs`, see "Direct output" below). Open the Audio output menu in the player bar: **Bit-perfect** turns off crossfeed, equalizer, reverb, speed and normalization (and brings your settings back when switched off).
 
 **Other sources.** Settings > Connections > Audio sources takes the address of any source: a server that answers three GETs with JSON, `{address}/manifest.json` (its name), `{address}/search?q=` (the tracks it has for "title artist") and `{address}/stream/{id}` (the audio file, or a DASH manifest of FLAC). The one for My files is `http://127.0.0.1:8770`. Plain `http` is only taken from this Pi and the home network. The details are at the top of `src/sources.rs`.
 

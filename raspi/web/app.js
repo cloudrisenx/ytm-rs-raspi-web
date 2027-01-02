@@ -3331,8 +3331,7 @@ async function openOutputs(again) {
       bit.disabled = false;
       bit.focus();
     });
-    // Only a song from the files can be exact: YouTube's is lossy, so there is nothing to switch.
-    if (state.quality?.lossless) items.push(bit);
+    items.push(bit);
     if (data.state === "unplugged") items.unshift(node("p", "hint", data.error));
     menu("Audio output", items);
     if (focused !== undefined && focused !== false) [...$("menu-items").children].find((el) => el.dataset.key === focused)?.focus();
