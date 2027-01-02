@@ -3139,6 +3139,33 @@ $("source-form").addEventListener("submit", async (event) => {
   }
 });
 sources("sources");
+
+// Tidal: the Pi shows a link, the listener approves it in any browser, and the Pi waits.
+let tidalData = {}, tidalTimer;
+async function tidal(body) {
+  clearTimeout(tidalTimer);
+  try {
+    const before = tidalData.signedIn;
+    tidalData = await api("tidal", body);
+    const waiting = !!tidalData.url;
+    if (waiting) {
+      const link = node("a", "", "Open Tidal to approve");
+      link.href = tidalData.url;
+      link.target = "_blank";
+      link.rel = "noopener";
+      $("tidal-state").replaceChildren(link, " (code " + tidalData.code + ")");
+      tidalTimer = setTimeout(tidal, 3000);
+    } else {
+      $("tidal-state").textContent = tidalData.error || (tidalData.signedIn ? "Signed in. Songs play in lossless FLAC when Tidal has them." : "Play songs in lossless FLAC from your own subscription. Songs Tidal doesn’t have come from YouTube Music.");
+    }
+    $("tidal-button").textContent = tidalData.signedIn ? "Sign out" : waiting ? "New link" : "Sign in";
+    if (before !== undefined && before !== tidalData.signedIn) sources("sources");
+  } catch (error) {
+    say(error.message, 8000);
+  }
+}
+$("tidal-button").addEventListener("click", () => tidal(tidalData.signedIn ? { logout: true } : { login: true }));
+tidal();
 $("back").addEventListener("click", () => history.back());
 addEventListener("popstate", ({ state: place }) => {
   if (!place) return;

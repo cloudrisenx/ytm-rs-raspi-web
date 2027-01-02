@@ -8,6 +8,7 @@ mod hidden;
 #[allow(dead_code)] // places within long tracks, which are not kept here
 mod resume;
 pub(crate) mod local_source;
+mod tidal_source;
 mod web_api;
 mod web_auth;
 mod web_browser;
@@ -1138,6 +1139,9 @@ impl Player {
         if get && path == "/api/link" {
             return self.link_api(request, None);
         }
+        if get && path == "/api/tidal" {
+            return reply(request, 200, &tidal_source::status());
+        }
         if get && path == "/api/sources" {
             return reply(request, 200, &web_sources::list());
         }
@@ -1601,6 +1605,24 @@ impl Player {
                 let Some(back) = self.extra_handle(request, path, query, &body) else { return };
                 return reply(back, 404, &json!({ "error": "Not found." }));
             }
+            "/api/tidal" => {
+                if body["login"] == true {
+                    covers.spawn(async move {
+                        match tidal_source::sign_in().await {
+                            Ok(()) => reply(request, 200, &tidal_source::status()),
+                            Err(e) => reply(request, 502, &json!({ "error": e })),
+                        }
+                    });
+                } else if body["logout"] == true {
+                    covers.spawn(async move {
+                        tidal_source::sign_out().await;
+                        reply(request, 200, &tidal_source::status());
+                    });
+                } else {
+                    return reply(request, 400, &json!({ "error": "Nothing to do." }));
+                }
+                return;
+            }
             "/api/sources" => {
                 let id = body["id"].as_str().unwrap_or_default().to_owned();
                 let done = move |request, r: Result<(), String>| match r {
@@ -1948,6 +1970,7 @@ pub fn main() -> anyhow::Result<()> {
     let discord = web_discord::Discord::load(&dir);
     backend.spawn(discord.clone().run());
     let covers = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
+    tidal_source::start(covers.handle().clone());
     let http = proxy::http();
     let (bodies, bodies_rx) = crossbeam_channel::unbounded();
     let mut player = Player { backend, audio, queue: PlayQueue::new(), found: Vec::new(), found_by: Vec::new(), known: Known::default(), art: web_covers::Covers::load(&dir), waiting: Vec::new(), bodies, loads: 0, generation: 0, paused: false, loading: false, ended: false, reopened: false, from: Duration::ZERO, error: None, dir, settings, radio: None, asks: 0, segments: None, dirty: false, saved_at: Instant::now(), epoch: 0, scrobbled: None, downloading: None, transfer, jam: Default::default(), lyrics, playback, library, social, remote_link, extra: Default::default(), rest: None, releases: Vec::new(), sounds, uploads: Default::default(), devices, browser: Default::default(), lastfm_pending: Default::default(), discord };

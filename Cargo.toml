@@ -11,7 +11,7 @@ description = "Native YouTube Music client"
 [features]
 default = ["gui"]
 gui = ["dep:wry", "dep:tao", "dep:rfd", "dep:tray-icon", "dep:ksni", "dep:global-hotkey", "dep:souvlaki"]
-headless = ["dep:tiny_http", "dep:alsa"]
+headless = ["dep:tiny_http", "dep:alsa", "dep:tidlers"]
 
 [[bin]]
 name = "ytm-rs"
@@ -122,6 +122,7 @@ uuid = { version = "1.27", features = ["v4"] }
 # Sing (sing/): ONNX Runtime, loaded only in Sing's worker process, from the copy Sing
 # downloads (sing/install.rs). Nothing of it is linked into the app.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
+tidlers = { version = "0.7.0", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # Sing on the GPU through DirectML.

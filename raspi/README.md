@@ -204,6 +204,12 @@ Make a `hires` folder in the Pi's home folder (`/home/pi/hires`), copy your FLAC
 
 **Other sources.** Settings > Connections > Audio sources takes the address of any source: a server that answers three GETs with JSON, `{address}/manifest.json` (its name), `{address}/search?q=` (the tracks it has for "title artist") and `{address}/stream/{id}` (the audio file, or a DASH manifest of FLAC). The one for My files is `http://127.0.0.1:8770`. Plain `http` is only taken from this Pi and the home network. The details are at the top of `src/sources.rs`.
 
+## Tidal (optional)
+
+With a Tidal subscription of your own, open Settings > Connections > **Tidal**, press **Sign in** and approve the link in any browser. Tidal then comes after My files and before YouTube Music: a song it has plays as 16-bit 44.1 kHz FLAC, matched by title, artist and length. Mixes, the queue, likes and lyrics stay YouTube Music's. Only whole, unprotected files are played.
+
+It uses [tidlers](https://codeberg.org/tomkoid/tidlers), an unofficial library. It is not affiliated with Tidal, can stop working at any time, and may be against Tidal's terms of use.
+
 ## The Pi as a speaker (optional)
 
 With `shairport-sync` installed (`sudo apt install shairport-sync`, and `sudo systemctl disable --now shairport-sync`, so that only the player starts it), Settings > Sound > **Raspi as a speaker** shows the Pi as an AirPlay speaker named "Raspi" on the network. Sound from the computer plays on the output picked in the player bar; picking another output moves it (the computer has to play again). While it is on, the sound card is the speaker's: the Pi's own player waits, and play, next and previous are refused. AirPlay is 16-bit 44.1 kHz, so FLAC files at higher rates are for the Pi's own player.
